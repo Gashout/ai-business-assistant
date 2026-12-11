@@ -34,6 +34,7 @@ def health() -> dict:
     return {"status": "ok", "environment": settings.environment}
 
 
-# TODO (Ahmed - Day 1 challenge):
-# Add a GET /version endpoint that returns {"version": app.version}.
-# Then write a test for it in tests/test_health.py. Run: pytest
+@app.get("/version")
+def version() -> dict:
+    """Returns the current API version."""
+    return {"version": "0.1.0"}
