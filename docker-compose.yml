@@ -1,0 +1,20 @@
+# LEARN: Docker runs Postgres in a container, so you don't install it on your laptop.
+# The pgvector image is Postgres + the "vector" extension we need to store
+# embeddings (lists of numbers that represent the meaning of text).
+#
+# Start it:  docker compose up -d
+# Stop it:   docker compose down
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: assistant
+      POSTGRES_PASSWORD: assistant   # fine for local dev only, never in production
+      POSTGRES_DB: assistant
+    ports:
+      - "5432:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+
+volumes:
+  db_data:

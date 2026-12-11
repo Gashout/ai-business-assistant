@@ -1,0 +1,24 @@
+"""
+App settings, loaded from environment variables / the .env file.
+
+LEARN: Never hard-code secrets (API keys, passwords) in code.
+Code goes to GitHub; secrets stay in .env on your machine, which .gitignore
+blocks from being committed. pydantic-settings reads them for us and
+checks the types.
+"""
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    environment: str = "development"
+    frontend_url: str = "http://localhost:3000"
+
+    # Filled from .env - empty default so the app still starts on Day 1
+    gemini_api_key: str = ""
+    database_url: str = "postgresql://assistant:assistant@localhost:5432/assistant"
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+
+settings = Settings()
