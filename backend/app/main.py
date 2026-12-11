@@ -37,4 +37,5 @@ def health() -> dict:
 @app.get("/version")
 def version() -> dict:
     """Returns the current API version."""
-    return {"version": "0.1.0"}
+    return {"version": app.version}  
+
