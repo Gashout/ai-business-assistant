@@ -44,30 +44,22 @@ def version() -> dict:
 
 @app.post("/documents")
 async def upload_document(file: UploadFile) -> dict:
-    """
-    Upload a PDF, read its text and cut it into chunks.
-
-    LEARN: POST = the client SENDS data to the API (here: a file).
-    GET only ASKS for data. UploadFile is FastAPI's object for an uploaded file.
-
-    TODO (Ahmed - Day 2 challenge part 2). Steps:
-      1. If file.content_type is not "application/pdf" -> raise HTTPException(status_code=400, ...)
-      2. Read the bytes:  file_bytes = await file.read()
-      3. Turn bytes into text with extract_text_from_pdf(...)
-         If it raises InvalidPDFError -> raise HTTPException(status_code=400, ...)
-      4. Cut the text with chunk_text(...)
-      5. Return a dict with: filename, characters, num_chunks, preview (the first chunk)
-    Run: pytest tests/test_documents.py -v
-    """
+    """Upload a PDF, read its text and cut it into chunks."""
     if file.content_type != "application/pdf":
         raise HTTPException(status_code=400, detail="Only PDF files are accepted.")
 
     file_bytes = await file.read()
 
+    if len(file_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File is too big. The maximum size is 10 MB.")
+
     try:
         text = extract_text_from_pdf(file_bytes)
     except InvalidPDFError:
         raise HTTPException(status_code=400, detail="This file is not a valid PDF.")
+
+    if not text.strip():
+        raise HTTPException(status_code=422, detail="This PDF has no text.")
 
     chunks = chunk_text(text)
     preview = chunks[0] if chunks else ""
