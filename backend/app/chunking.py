@@ -36,4 +36,18 @@ def chunk_text(text: str, chunk_size: int = 500, overlap: int = 50) -> list[str]
       - A `while` loop with a `start` variable that moves forward by (chunk_size - overlap)
       - Rule 5: if start + chunk_size >= len(text), this chunk is the last one -> break
     """
-    raise NotImplementedError("Ahmed: write chunk_text here!")
+
+
+    if overlap >= chunk_size:
+        raise ValueError("overlap must be smaller than chunk_size")
+    if not text.strip():
+        return []
+    chunks = []
+    start = 0
+    while True:
+        chunk = text[start:start + chunk_size]
+        chunks.append(chunk)
+        if start + chunk_size >= len(text):
+            break
+        start = start + (chunk_size - overlap)
+    return chunks
