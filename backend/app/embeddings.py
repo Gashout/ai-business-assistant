@@ -31,7 +31,8 @@ def format_document(text: str) -> str:
 
     TODO (Ahmed - Day 2 part 3 challenge): return the string above using an f-string.
     """
-    raise NotImplementedError("Ahmed: write format_document here!")
+    return f"title: none | text: {text}"
+
 
 
 def format_query(question: str) -> str:
@@ -43,9 +44,7 @@ def format_query(question: str) -> str:
 
     TODO (Ahmed - Day 2 part 3 challenge): return the string above using an f-string.
     """
-    raise NotImplementedError("Ahmed: write format_query here!")
-
-
+    return f"task: question answering | query: {question}"
 def get_client() -> genai.Client:
     """Create a Gemini client using the API key from .env (never hard-coded!)."""
     if not settings.gemini_api_key:
