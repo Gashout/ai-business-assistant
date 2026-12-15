@@ -1,0 +1,66 @@
+"""
+Tests for answer.py - again with a FAKE Gemini, so no cost and no internet.
+
+Run only these tests:   pytest tests/test_answer.py -v
+"""
+
+from app.answer import I_DONT_KNOW, SYSTEM_PROMPT, answer_question, build_prompt
+
+
+class FakeInteraction:
+    def __init__(self, text):
+        self.output_text = text
+
+
+class FakeInteractions:
+    def __init__(self):
+        self.calls = []
+
+    def create(self, model, system_instruction, input):
+        self.calls.append({"model": model, "system_instruction": system_instruction, "input": input})
+        return FakeInteraction("  On Saturday we are open from 8am to 4pm.  ")
+
+
+class FakeClient:
+    def __init__(self):
+        self.interactions = FakeInteractions()
+
+
+# ---------- Your challenge: the rules ----------
+
+def test_rules_are_written():
+    assert len(SYSTEM_PROMPT.strip()) > 50, "Write your rules in SYSTEM_PROMPT!"
+
+
+def test_rules_say_use_only_the_context():
+    assert "only" in SYSTEM_PROMPT.lower()
+
+
+def test_rules_say_what_to_do_when_unknown():
+    assert "don't have" in SYSTEM_PROMPT.lower() or "do not have" in SYSTEM_PROMPT.lower()
+
+
+# ---------- How the answer is built ----------
+
+def test_build_prompt_numbers_the_chunks_and_adds_the_question():
+    prompt = build_prompt("When are you open?", ["Open 7am to 6pm", "Delivery is 15,000 IDR"])
+
+    assert "[1] Open 7am to 6pm" in prompt
+    assert "[2] Delivery is 15,000 IDR" in prompt
+    assert prompt.endswith("Customer question: When are you open?")
+
+
+def test_answer_uses_gemini_and_cleans_spaces():
+    client = FakeClient()
+    answer = answer_question("When are you open on Saturday?", ["Saturday 8am to 4pm"], client=client)
+
+    assert answer == "On Saturday we are open from 8am to 4pm."
+    assert len(client.interactions.calls) == 1
+
+
+def test_no_chunks_means_i_dont_know_without_calling_ai():
+    client = FakeClient()
+    answer = answer_question("What is your WiFi password?", [], client=client)
+
+    assert answer == I_DONT_KNOW
+    assert client.interactions.calls == []  # no AI call, no cost, no invented answer
