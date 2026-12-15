@@ -6,10 +6,12 @@ The decorator @app.get("/health") means: when someone sends a GET request
 to /health, run this function and return its result as JSON.
 """
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.chunking import chunk_text
 from app.config import settings
+from app.pdf_reader import InvalidPDFError, extract_text_from_pdf
 
 app = FastAPI(
     title="AI Business Assistant API",
@@ -37,5 +39,24 @@ def health() -> dict:
 @app.get("/version")
 def version() -> dict:
     """Returns the current API version."""
-    return {"version": app.version}  
+    return {"version": app.version}
 
+
+@app.post("/documents")
+async def upload_document(file: UploadFile) -> dict:
+    """
+    Upload a PDF, read its text and cut it into chunks.
+
+    LEARN: POST = the client SENDS data to the API (here: a file).
+    GET only ASKS for data. UploadFile is FastAPI's object for an uploaded file.
+
+    TODO (Ahmed - Day 2 challenge part 2). Steps:
+      1. If file.content_type is not "application/pdf" -> raise HTTPException(status_code=400, ...)
+      2. Read the bytes:  file_bytes = await file.read()
+      3. Turn bytes into text with extract_text_from_pdf(...)
+         If it raises InvalidPDFError -> raise HTTPException(status_code=400, ...)
+      4. Cut the text with chunk_text(...)
+      5. Return a dict with: filename, characters, num_chunks, preview (the first chunk)
+    Run: pytest tests/test_documents.py -v
+    """
+    raise NotImplementedError("Ahmed: write the upload endpoint here!")
