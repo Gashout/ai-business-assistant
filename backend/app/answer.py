@@ -15,6 +15,8 @@ from app.config import settings
 from app.embeddings import get_client
 
 I_DONT_KNOW = "Sorry, I don't have that information. Please contact the business directly."
+TRY_AGAIN = "Sorry, I'm having trouble answering right now. Please try again in a moment."
+TIMEOUT_SECONDS = 30  # never wait forever for an outside service
 
 # TODO (Ahmed - Step A challenge): write the RULES for the assistant, in your own words.
 # Write them as a list of short sentences inside the triple quotes. Your rules must:
@@ -51,9 +53,19 @@ def answer_question(question: str, chunks: list[str], client=None) -> str:
         return I_DONT_KNOW
 
     client = client or get_client()
-    interaction = client.interactions.create(
-        model=settings.chat_model,
-        system_instruction=SYSTEM_PROMPT + f"\nIf you don't know, reply exactly: {I_DONT_KNOW}",
-        input=build_prompt(question, chunks),
-    )
-    return interaction.output_text.strip()
+    try:
+        interaction = client.interactions.create(
+            model=settings.chat_model,
+            system_instruction=SYSTEM_PROMPT + f"\nIf you don't know, reply exactly: {I_DONT_KNOW}",
+            input=build_prompt(question, chunks),
+            timeout=TIMEOUT_SECONDS,
+        )
+    except Exception as error:
+        # LEARN: a "fallback". If Gemini is slow, down, or returns an error,
+        # the customer gets a polite message instead of a crash or an endless wait.
+        # We print the real error so WE can debug it (later: proper logging).
+        print(f"[answer] Gemini call failed: {type(error).__name__}: {error}")
+        return TRY_AGAIN
+
+    answer = (interaction.output_text or "").strip()
+    return answer or TRY_AGAIN  # an empty answer is not useful to the customer
