@@ -59,4 +59,22 @@ async def upload_document(file: UploadFile) -> dict:
       5. Return a dict with: filename, characters, num_chunks, preview (the first chunk)
     Run: pytest tests/test_documents.py -v
     """
-    raise NotImplementedError("Ahmed: write the upload endpoint here!")
+    if file.content_type != "application/pdf":
+        raise HTTPException(status_code=400, detail="Only PDF files are accepted.")
+
+    file_bytes = await file.read()
+
+    try:
+        text = extract_text_from_pdf(file_bytes)
+    except InvalidPDFError:
+        raise HTTPException(status_code=400, detail="This file is not a valid PDF.")
+
+    chunks = chunk_text(text)
+    preview = chunks[0] if chunks else ""
+
+    return {
+        "filename": file.filename,
+        "characters": len(text),
+        "num_chunks": len(chunks),
+        "preview": preview,
+    }
