@@ -60,3 +60,25 @@ def test_upload_fake_pdf_is_rejected():
     response = upload(NOT_A_PDF, "application/pdf")
 
     assert response.status_code == 400
+
+
+# ---------- Part 3: safety upgrades (YOUR challenge) ----------
+
+def test_too_big_file_is_rejected():
+    # LEARN: 10 * 1024 * 1024 bytes = 10 MB. We send 1 byte MORE than the limit.
+    too_big = b"%PDF-1.4\n" + b"0" * (10 * 1024 * 1024)
+    response = client.post(
+        "/documents",
+        files={"file": ("huge.pdf", too_big, "application/pdf")},
+    )
+
+    assert response.status_code == 413  # 413 = "Payload Too Large"
+    assert "10 MB" in response.json()["detail"]
+
+
+def test_pdf_without_text_is_rejected():
+    # A real PDF, but with no text inside (like a scanned image).
+    response = upload(FIXTURES / "scanned_no_text.pdf", "application/pdf")
+
+    assert response.status_code == 422  # 422 = "I understood the file, but I can't use it"
+    assert "no text" in response.json()["detail"].lower()
