@@ -4,7 +4,7 @@ Tests for answer.py - again with a FAKE Gemini, so no cost and no internet.
 Run only these tests:   pytest tests/test_answer.py -v
 """
 
-from app.answer import I_DONT_KNOW, SYSTEM_PROMPT, answer_question, build_prompt
+from app.answer import I_DONT_KNOW, SYSTEM_PROMPT, TRY_AGAIN, answer_question, build_prompt
 
 
 class FakeInteraction:
@@ -16,8 +16,8 @@ class FakeInteractions:
     def __init__(self):
         self.calls = []
 
-    def create(self, model, system_instruction, input):
-        self.calls.append({"model": model, "system_instruction": system_instruction, "input": input})
+    def create(self, model, system_instruction, input, timeout=None):
+        self.calls.append({"model": model, "system_instruction": system_instruction, "input": input, "timeout": timeout})
         return FakeInteraction("  On Saturday we are open from 8am to 4pm.  ")
 
 
@@ -64,3 +64,28 @@ def test_no_chunks_means_i_dont_know_without_calling_ai():
 
     assert answer == I_DONT_KNOW
     assert client.interactions.calls == []  # no AI call, no cost, no invented answer
+
+
+# ---------- Timeout and fallback ----------
+
+class SlowInteractions:
+    def create(self, **kwargs):
+        raise TimeoutError("Gemini took too long")
+
+
+class SlowClient:
+    def __init__(self):
+        self.interactions = SlowInteractions()
+
+
+def test_gemini_call_has_a_timeout():
+    client = FakeClient()
+    answer_question("When are you open?", ["Open 7am"], client=client)
+
+    assert client.interactions.calls[0]["timeout"] is not None
+
+
+def test_slow_or_broken_gemini_gives_a_polite_message():
+    answer = answer_question("When are you open?", ["Open 7am"], client=SlowClient())
+
+    assert answer == TRY_AGAIN  # no crash, no endless wait
