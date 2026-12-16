@@ -89,3 +89,32 @@ def test_slow_or_broken_gemini_gives_a_polite_message():
     answer = answer_question("When are you open?", ["Open 7am"], client=SlowClient())
 
     assert answer == TRY_AGAIN  # no crash, no endless wait
+
+
+# ---------- Backup model ----------
+
+class BusyThenOkInteractions:
+    """The main model is busy (503). The backup model answers."""
+
+    def __init__(self):
+        self.models_tried = []
+
+    def create(self, model, **kwargs):
+        self.models_tried.append(model)
+        if len(self.models_tried) == 1:
+            raise RuntimeError("503 - model is currently experiencing high demand")
+        return FakeInteraction("We open at 7am.")
+
+
+class BusyThenOkClient:
+    def __init__(self):
+        self.interactions = BusyThenOkInteractions()
+
+
+def test_backup_model_answers_when_main_model_is_busy():
+    client = BusyThenOkClient()
+    answer = answer_question("When do you open?", ["Open 7am"], client=client)
+
+    assert answer == "We open at 7am."
+    assert len(client.interactions.models_tried) == 2  # main failed, backup worked
+    assert client.interactions.models_tried[0] != client.interactions.models_tried[1]

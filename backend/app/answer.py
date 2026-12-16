@@ -60,19 +60,23 @@ def answer_question(question: str, chunks: list[str], client=None) -> str:
         return I_DONT_KNOW
 
     client = client or get_client()
-    try:
-        interaction = client.interactions.create(
-            model=settings.chat_model,
-            system_instruction=SYSTEM_PROMPT + f"\nIf you don't know, reply exactly: {I_DONT_KNOW}",
-            input=build_prompt(question, chunks),
-            timeout=TIMEOUT_SECONDS,
-        )
-    except Exception as error:
-        # LEARN: a "fallback". If Gemini is slow, down, or returns an error,
-        # the customer gets a polite message instead of a crash or an endless wait.
-        # We print the real error so WE can debug it (later: proper logging).
-        print(f"[answer] Gemini call failed: {type(error).__name__}: {error}")
-        return TRY_AGAIN
 
-    answer = (interaction.output_text or "").strip()
-    return answer or TRY_AGAIN  # an empty answer is not useful to the customer
+    # LEARN: try the main model first. If it fails (busy, timeout, error),
+    # try the backup model. Only if BOTH fail do we show the polite message.
+    for model in [settings.chat_model, settings.backup_chat_model]:
+        try:
+            interaction = client.interactions.create(
+                model=model,
+                system_instruction=SYSTEM_PROMPT + f"\nIf you don't know, reply exactly: {I_DONT_KNOW}",
+                input=build_prompt(question, chunks),
+                timeout=TIMEOUT_SECONDS,
+            )
+        except Exception as error:
+            print(f"[answer] {model} failed: {type(error).__name__}: {error}")
+            continue  # go to the next model in the list
+
+        answer = (interaction.output_text or "").strip()
+        if answer:
+            return answer
+
+    return TRY_AGAIN  # every model failed

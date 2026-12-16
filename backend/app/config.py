@@ -16,7 +16,8 @@ class Settings(BaseSettings):
 
     # Filled from .env - empty default so the app still starts on Day 1
     gemini_api_key: str = ""
-    chat_model: str = "gemini-3.8-flash"  # the model that WRITES answers
+    chat_model: str = "gemini-3.8-flash"  # the main model that WRITES answers
+    backup_chat_model: str = "gemini-3.5-flash-lite"  # used when the main model is busy or down
     database_url: str = "postgresql://assistant:assistant@localhost:5432/assistant"
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
