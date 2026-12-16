@@ -6,6 +6,7 @@ Run only these tests:   pytest tests/test_documents.py -v
 
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -15,6 +16,28 @@ client = TestClient(app)
 FIXTURES = Path(__file__).parent / "fixtures"
 SAMPLE_PDF = FIXTURES / "sunrise_bakery_faq.pdf"
 NOT_A_PDF = FIXTURES / "not_a_pdf.txt"
+
+
+@pytest.fixture(autouse=True)
+def fake_ai_and_database(monkeypatch):
+    """
+    LEARN: "monkeypatch" swaps a real function for a fake one during a test.
+    Upload tests check the endpoint's logic, so we replace Gemini and the
+    database with fakes: fast, free, and no Docker needed.
+    """
+    saved = {}
+
+    def fake_embed_documents(chunks):
+        return [[0.0] * 768 for _ in chunks]
+
+    def fake_save_document(filename, chunks, vectors):
+        saved["filename"] = filename
+        saved["num_chunks"] = len(chunks)
+        return 1
+
+    monkeypatch.setattr("app.main.embed_documents", fake_embed_documents)
+    monkeypatch.setattr("app.main.save_document", fake_save_document)
+    return saved
 
 
 # ---------- Part 1: the PDF reader (already written - these should pass) ----------
@@ -45,6 +68,24 @@ def test_upload_pdf_returns_chunk_summary():
     assert body["characters"] > 0
     assert body["num_chunks"] >= 1
     assert "Opening hours" in body["preview"]  # the first chunk's text
+    assert body["document_id"] == 1
+
+
+def test_upload_saves_the_chunks(fake_ai_and_database):
+    upload(SAMPLE_PDF, "application/pdf")
+
+    assert fake_ai_and_database["filename"] == "sunrise_bakery_faq.pdf"
+    assert fake_ai_and_database["num_chunks"] >= 1
+
+
+def test_upload_when_ai_is_down_returns_503(monkeypatch):
+    def broken_embed(chunks):
+        raise RuntimeError("503 high demand")
+
+    monkeypatch.setattr("app.main.embed_documents", broken_embed)
+    response = upload(SAMPLE_PDF, "application/pdf")
+
+    assert response.status_code == 503
 
 
 def test_upload_non_pdf_is_rejected():
