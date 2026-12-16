@@ -12,7 +12,7 @@ services:
       POSTGRES_PASSWORD: assistant   # fine for local dev only, never in production
       POSTGRES_DB: assistant
     ports:
-      - "5433:5432"   # your laptop port 5433 -> port 5432 inside the container (5432 was already used on your Mac)
+      - "5445:5432"   # laptop port 5445 -> port 5432 inside the container (5432-5440 are used by other projects on this Mac)
     volumes:
       - db_data:/var/lib/postgresql/data
 

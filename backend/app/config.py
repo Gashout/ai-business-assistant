@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     chat_model: str = "gemini-3.8-flash"  # the main model that WRITES answers
     backup_chat_model: str = "gemini-3.5-flash-lite"  # used when the main model is busy or down
-    database_url: str = "postgresql://assistant:assistant@localhost:5433/assistant"
+    database_url: str = "postgresql://assistant:assistant@localhost:5445/assistant"
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
