@@ -136,5 +136,22 @@ def chat(request: ChatRequest) -> dict:
       5. Return {"answer": ..., "sources": context}
     Run: pytest tests/test_chat.py -v
     """
-    raise NotImplementedError("Ahmed: write the chat endpoint here!")
+    # 1. Question → numbers
+    try:
+        question_vector = embed_query(request.question)
 
+    except Exception:
+
+        raise HTTPException(status_code=503, detail="The AI service is busy. Please try again in a moment.")
+
+    # 2. Find the 3 closest chunks in the database
+    results = search_chunks(question_vector, k=3)
+
+    # 3. Keep only the good matches
+    context = [content for content, score in results if score >= MIN_SCORE]
+
+    # 4. Gemini writes the answer
+    answer = answer_question(request.question, context)
+
+    # 5. Send it back
+    return {"answer": answer, "sources": context}
