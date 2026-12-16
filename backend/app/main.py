@@ -10,11 +10,13 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
 
+from app.answer import answer_question
 from app.chunking import chunk_text
 from app.config import settings
-from app.database import init_db, save_document
-from app.embeddings import embed_documents
+from app.database import init_db, save_document, search_chunks
+from app.embeddings import embed_documents, embed_query
 from app.pdf_reader import InvalidPDFError, extract_text_from_pdf
 
 
@@ -100,3 +102,39 @@ async def upload_document(file: UploadFile) -> dict:
         "num_chunks": len(chunks),
         "preview": preview,
     }
+
+
+# ---------------------------------------------------------------------------
+# Step C: the chat endpoint
+# ---------------------------------------------------------------------------
+
+MIN_SCORE = 0.5  # chunks less similar than this are ignored (probably unrelated)
+
+
+class ChatRequest(BaseModel):
+    """
+    LEARN: this describes what the website must SEND us.
+    FastAPI checks it automatically: if the question is missing, empty,
+    or longer than 500 characters, the request is rejected with a 422 error
+    before our code even runs. (Security: no giant questions that cost us money!)
+    """
+
+    question: str = Field(min_length=1, max_length=500)
+
+
+@app.post("/chat")
+def chat(request: ChatRequest) -> dict:
+    """
+    A customer asks a question; we answer from the saved documents.
+
+    TODO (Ahmed - Step C challenge). Steps:
+      1. Turn the question into numbers:      embed_query(request.question)
+         If it fails -> raise HTTPException(status_code=503, ...)
+      2. Find the 3 closest chunks:            search_chunks(question_vector, k=3)
+      3. Keep only good matches:               score >= MIN_SCORE
+      4. Ask Gemini to write the answer:       answer_question(request.question, context)
+      5. Return {"answer": ..., "sources": context}
+    Run: pytest tests/test_chat.py -v
+    """
+    raise NotImplementedError("Ahmed: write the chat endpoint here!")
+
