@@ -52,7 +52,14 @@ def build_prompt(question: str, chunks: list[str]) -> str:
         Customer question: When are you open?
     """
     numbered = "\n".join(f"[{number}] {chunk}" for number, chunk in enumerate(chunks, start=1))
-    return f"Context:\n{numbered}\n\nCustomer question: {question}"
+    # LEARN: the language reminder goes LAST, right after the question.
+    # Models pay the most attention to the end of the prompt, so a rule placed
+    # here is much harder to ignore than one hidden in a long list of rules.
+    return (
+        f"Context:\n{numbered}\n\n"
+        f"Customer question: {question}\n\n"
+        "Reply in the same language as the customer question above."
+    )
 
 
 def answer_question(question: str, chunks: list[str], client=None) -> str:
@@ -69,7 +76,7 @@ def answer_question(question: str, chunks: list[str], client=None) -> str:
         try:
             interaction = client.interactions.create(
                 model=model,
-                system_instruction=SYSTEM_PROMPT + f"\nIf you don't know, reply exactly: {I_DONT_KNOW}",
+                system_instruction=SYSTEM_PROMPT + f"\nIf you don't know, reply with this message, translated into the customer's language: {I_DONT_KNOW}",
                 input=build_prompt(question, chunks),
                 timeout=TIMEOUT_SECONDS,
             )

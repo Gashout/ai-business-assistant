@@ -47,7 +47,8 @@ def test_build_prompt_numbers_the_chunks_and_adds_the_question():
 
     assert "[1] Open 7am to 6pm" in prompt
     assert "[2] Delivery is 15,000 IDR" in prompt
-    assert prompt.endswith("Customer question: When are you open?")
+    assert "Customer question: When are you open?" in prompt
+    assert prompt.endswith("Reply in the same language as the customer question above.")
 
 
 def test_answer_uses_gemini_and_cleans_spaces():
