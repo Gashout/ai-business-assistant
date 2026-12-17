@@ -1,0 +1,63 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-inter);
+  --font-display: var(--font-space-grotesk);
+  --color-ground: #f6f5f2;
+  --color-ink: #17171c;
+  --color-muted: #4b4b55;
+  --color-line: #e7e5df;
+  --color-accent: #4338ca;
+  --color-accent-soft: #ece8fb;
+}
+
+body {
+  background: var(--color-ground);
+  color: var(--color-ink);
+}
+
+/* ---------- The Pearl orb (CSS version) ---------- */
+.orb {
+  position: relative;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 34% 28%, #fff 0, rgba(255, 255, 255, 0) 26%),
+    radial-gradient(circle at 72% 70%, #f7c9ad 0, rgba(247, 201, 173, 0) 48%),
+    radial-gradient(circle at 24% 72%, #a3dbe8 0, rgba(163, 219, 232, 0) 52%),
+    radial-gradient(circle at 62% 34%, #c3b4f7 0, #ece8fb 72%);
+  box-shadow:
+    inset -14px -20px 40px rgba(67, 56, 202, 0.22),
+    inset 10px 12px 26px rgba(255, 255, 255, 0.75),
+    0 30px 60px -18px rgba(67, 56, 202, 0.35);
+  animation: orb-float 7s ease-in-out infinite;
+}
+.orb::after {
+  content: "";
+  position: absolute;
+  inset: 6%;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    rgba(195, 180, 247, 0),
+    rgba(163, 219, 232, 0.7),
+    rgba(247, 201, 173, 0.6),
+    rgba(195, 180, 247, 0)
+  );
+  filter: blur(10px);
+  mix-blend-mode: soft-light;
+  animation: orb-spin 9s linear infinite;
+}
+.orb--thinking::after {
+  animation-duration: 1.6s; /* swirls fast while thinking */
+}
+@keyframes orb-float {
+  50% { transform: translateY(-8px); }
+}
+@keyframes orb-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* LEARN: respect people who turn off animations in their system settings */
+@media (prefers-reduced-motion: reduce) {
+  .orb, .orb::after { animation: none; }
+}
