@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from app.config import settings
 from app.main import app
 from app.pdf_reader import extract_text_from_pdf
 
@@ -16,6 +17,7 @@ client = TestClient(app)
 FIXTURES = Path(__file__).parent / "fixtures"
 SAMPLE_PDF = FIXTURES / "sunrise_bakery_faq.pdf"
 NOT_A_PDF = FIXTURES / "not_a_pdf.txt"
+ADMIN_KEY = "test-admin-key-123"
 
 
 @pytest.fixture(autouse=True)
@@ -37,6 +39,7 @@ def fake_ai_and_database(monkeypatch):
 
     monkeypatch.setattr("app.main.embed_documents", fake_embed_documents)
     monkeypatch.setattr("app.main.save_document", fake_save_document)
+    monkeypatch.setattr(settings, "admin_key", ADMIN_KEY)
     return saved
 
 
@@ -50,12 +53,14 @@ def test_pdf_reader_finds_the_text():
 
 # ---------- Part 2: the upload endpoint (YOUR challenge) ----------
 
-def upload(path: Path, content_type: str):
-    """Helper: send a file to POST /documents, like a browser form would."""
+def upload(path: Path, content_type: str, key: str | None = ADMIN_KEY):
+    """Helper: send a file to POST /documents, like the admin page would."""
+    headers = {"X-Admin-Key": key} if key is not None else {}
     with path.open("rb") as file:
         return client.post(
             "/documents",
             files={"file": (path.name, file, content_type)},
+            headers=headers,
         )
 
 
@@ -111,6 +116,7 @@ def test_too_big_file_is_rejected():
     response = client.post(
         "/documents",
         files={"file": ("huge.pdf", too_big, "application/pdf")},
+        headers={"X-Admin-Key": ADMIN_KEY},
     )
 
     assert response.status_code == 413  # 413 = "Payload Too Large"
@@ -123,3 +129,31 @@ def test_pdf_without_text_is_rejected():
 
     assert response.status_code == 422  # 422 = "I understood the file, but I can't use it"
     assert "no text" in response.json()["detail"].lower()
+
+
+# ---------- Security: the admin key ----------
+
+def test_upload_without_key_is_refused():
+    response = upload(SAMPLE_PDF, "application/pdf", key=None)
+    assert response.status_code == 401
+
+
+def test_upload_with_wrong_key_is_refused():
+    response = upload(SAMPLE_PDF, "application/pdf", key="guess123")
+    assert response.status_code == 401
+
+
+def test_uploads_are_off_when_no_admin_key_is_set(monkeypatch):
+    # "Fail closed": forgetting to set ADMIN_KEY must NOT open the door to everyone.
+    monkeypatch.setattr(settings, "admin_key", "")
+    response = upload(SAMPLE_PDF, "application/pdf", key="anything")
+    assert response.status_code == 503
+
+
+def test_list_documents_needs_the_key(monkeypatch):
+    monkeypatch.setattr("app.main.list_documents", lambda: [{"id": 1, "filename": "faq.pdf"}])
+
+    assert client.get("/documents").status_code == 401
+    response = client.get("/documents", headers={"X-Admin-Key": ADMIN_KEY})
+    assert response.status_code == 200
+    assert response.json()[0]["filename"] == "faq.pdf"

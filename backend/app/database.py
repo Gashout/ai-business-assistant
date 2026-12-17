@@ -65,6 +65,11 @@ def save_document(filename: str, chunks: list[str], vectors: list[list[float]]) 
         # LEARN: a "transaction" = all or nothing. If saving chunk 5 fails,
         # the document and chunks 1-4 are cancelled too. No half-saved documents.
         with connection.transaction():
+            # Same filename uploaded again = a NEW VERSION of that document.
+            # Delete the old one first (its chunks go too, thanks to ON DELETE CASCADE),
+            # so customers never get answers from an old menu.
+            connection.execute("DELETE FROM documents WHERE filename = %s", (filename,))
+
             document_id = connection.execute(
                 "INSERT INTO documents (filename) VALUES (%s) RETURNING id",
                 (filename,),
@@ -101,6 +106,24 @@ def search_chunks(query_vector: list[float], k: int = 3) -> list[tuple[str, floa
             (query_vector, query_vector, k),
         ).fetchall()
     return [(content, float(score)) for content, score in rows]
+
+
+def list_documents() -> list[dict]:
+    """All uploaded documents, newest first, with how many chunks each has."""
+    with get_connection() as connection:
+        rows = connection.execute(
+            """
+            SELECT d.id, d.filename, d.created_at, COUNT(c.id) AS num_chunks
+            FROM documents d
+            LEFT JOIN chunks c ON c.document_id = d.id
+            GROUP BY d.id
+            ORDER BY d.created_at DESC, d.id DESC
+            """
+        ).fetchall()
+    return [
+        {"id": id_, "filename": filename, "created_at": created_at.isoformat(), "num_chunks": num_chunks}
+        for id_, filename, created_at, num_chunks in rows
+    ]
 
 
 def count_chunks() -> int:

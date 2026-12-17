@@ -8,16 +8,17 @@ to /health, run this function and return its result as JSON.
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from app.answer import answer_question
 from app.chunking import chunk_text
 from app.config import settings
-from app.database import init_db, save_document, search_chunks
+from app.database import init_db, list_documents, save_document, search_chunks
 from app.embeddings import embed_documents, embed_query
 from app.pdf_reader import InvalidPDFError, extract_text_from_pdf
+from app.security import require_admin
 
 
 @asynccontextmanager
@@ -64,7 +65,7 @@ def version() -> dict:
     return {"version": app.version}
 
 
-@app.post("/documents")
+@app.post("/documents", dependencies=[Depends(require_admin)])
 async def upload_document(file: UploadFile) -> dict:
     """Upload a PDF, read its text and cut it into chunks."""
     if file.content_type != "application/pdf":
@@ -102,6 +103,12 @@ async def upload_document(file: UploadFile) -> dict:
         "num_chunks": len(chunks),
         "preview": preview,
     }
+
+
+@app.get("/documents", dependencies=[Depends(require_admin)])
+def get_documents() -> list[dict]:
+    """The admin page uses this to show what Pearl currently knows."""
+    return list_documents()
 
 
 # ---------------------------------------------------------------------------
