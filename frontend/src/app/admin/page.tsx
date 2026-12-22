@@ -1,0 +1,222 @@
+"use client";
+
+import Link from "next/link";
+import { ChangeEvent, DragEvent, FormEvent, useEffect, useState } from "react";
+
+import Orb from "@/components/Orb";
+import { DocumentInfo, listDocuments, uploadDocument } from "@/lib/api";
+
+// LEARN: where do we keep the admin key in the browser?
+//  - localStorage   = stays forever, even after closing the browser (risky on a shared computer)
+//  - sessionStorage = forgotten when the tab is closed (safer)  <- we use this
+// Either way, any script running on our page could read it, so we never load
+// scripts we don't trust on the admin page.
+const KEY_STORAGE = "pearl-admin-key";
+
+type UploadStatus =
+  | { state: "idle" }
+  | { state: "uploading"; filename: string }
+  | { state: "done"; filename: string; chunks: number }
+  | { state: "error"; filename: string; message: string };
+
+export default function AdminPage() {
+  const [keyInput, setKeyInput] = useState("");
+  const [adminKey, setAdminKey] = useState<string | null>(null);
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [documents, setDocuments] = useState<DocumentInfo[]>([]);
+  const [upload, setUpload] = useState<UploadStatus>({ state: "idle" });
+  const [dragging, setDragging] = useState(false);
+
+  // When the page opens, reuse a key saved earlier in this tab (if any).
+  useEffect(() => {
+    const saved = sessionStorage.getItem(KEY_STORAGE);
+    if (saved) void unlock(saved);
+  }, []);
+
+  /** Check the key by asking for the document list. 200 = right key. */
+  async function unlock(key: string) {
+    setChecking(true);
+    setKeyError(null);
+    try {
+      setDocuments(await listDocuments(key));
+      setAdminKey(key);
+      sessionStorage.setItem(KEY_STORAGE, key);
+    } catch (err) {
+      sessionStorage.removeItem(KEY_STORAGE);
+      setAdminKey(null);
+      setKeyError(err instanceof Error ? err.message : "Could not check the key.");
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  function handleUnlock(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (keyInput.trim()) void unlock(keyInput.trim());
+  }
+
+  function lock() {
+    sessionStorage.removeItem(KEY_STORAGE);
+    setAdminKey(null);
+    setKeyInput("");
+    setDocuments([]);
+    setUpload({ state: "idle" });
+  }
+
+  async function sendFile(file: File) {
+    if (!adminKey) return;
+    // Quick checks in the browser save a trip to the server. The SERVER still
+    // checks everything again: never trust the browser for security.
+    if (file.type !== "application/pdf") {
+      setUpload({ state: "error", filename: file.name, message: "Only PDF files are accepted." });
+      return;
+    }
+    setUpload({ state: "uploading", filename: file.name });
+    try {
+      const result = await uploadDocument(adminKey, file);
+      setUpload({ state: "done", filename: result.filename, chunks: result.num_chunks });
+      setDocuments(await listDocuments(adminKey));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Upload failed.";
+      setUpload({ state: "error", filename: file.name, message });
+      if (message === "Wrong admin key.") lock();
+    }
+  }
+
+  function handleFileInput(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (file) void sendFile(file);
+    event.target.value = ""; // allow choosing the same file again
+  }
+
+  function handleDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    setDragging(false);
+    const file = event.dataTransfer.files?.[0];
+    if (file) void sendFile(file);
+  }
+
+  return (
+    <div className="min-h-dvh">
+      <header className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-6 sm:px-8">
+        <Link href="/" className="flex items-center gap-2.5">
+          <Orb size={30} />
+          <span className="font-display text-[22px] font-bold">Pearl</span>
+          <span className="rounded-full bg-ink px-2.5 py-1 text-xs font-semibold text-white">Admin</span>
+        </Link>
+        <div className="flex gap-3">
+          <Link href="/chat" className="rounded-full border border-line bg-white px-5 py-3 text-[15px] font-semibold">
+            Open customer chat
+          </Link>
+          {adminKey && (
+            <button type="button" onClick={lock} className="rounded-full px-5 py-3 text-[15px] font-semibold text-muted hover:bg-black/5">
+              Lock
+            </button>
+          )}
+        </div>
+      </header>
+
+      <main className="mx-auto flex max-w-6xl flex-col gap-8 px-6 pb-16 sm:px-8">
+        <div>
+          <h1 className="font-display text-4xl font-semibold tracking-tight sm:text-5xl">Sunrise Bakery documents</h1>
+          <p className="mt-2 text-[17px] text-muted">
+            Pearl only answers from what you upload here. Keep these up to date.
+          </p>
+        </div>
+
+        {!adminKey ? (
+          <form onSubmit={handleUnlock} className="flex max-w-xl flex-col gap-3 rounded-3xl border border-line bg-white p-6">
+            <label htmlFor="key" className="text-sm font-semibold">
+              Admin key
+            </label>
+            <div className="flex flex-wrap gap-3">
+              <input
+                id="key"
+                type="password"
+                autoComplete="off"
+                value={keyInput}
+                onChange={(event) => setKeyInput(event.target.value)}
+                className="min-h-12 min-w-0 flex-1 rounded-2xl border border-line bg-ground px-4 text-base outline-none focus:border-accent"
+              />
+              <button
+                type="submit"
+                disabled={checking || !keyInput.trim()}
+                className="min-h-12 rounded-full bg-accent px-6 font-semibold text-white disabled:opacity-40"
+              >
+                {checking ? "Checking…" : "Unlock"}
+              </button>
+            </div>
+            {keyError && (
+              <p role="alert" className="text-sm text-orange-900">
+                {keyError}
+              </p>
+            )}
+            <p className="text-[13px] text-muted">Only people with this key can change what Pearl knows.</p>
+          </form>
+        ) : (
+          <div className="flex flex-wrap items-start gap-6">
+            <section className="flex min-w-0 flex-[999_1_560px] flex-col gap-4">
+              <div
+                onDragOver={(event) => {
+                  event.preventDefault();
+                  setDragging(true);
+                }}
+                onDragLeave={() => setDragging(false)}
+                onDrop={handleDrop}
+                className={`flex flex-col items-center gap-4 rounded-[28px] border-2 border-dashed px-8 py-14 text-center transition-colors ${
+                  dragging ? "border-accent bg-accent-soft" : "border-indigo-300 bg-white"
+                }`}
+              >
+                <Orb size={84} thinking={upload.state === "uploading"} />
+                <h2 className="text-2xl font-semibold">
+                  {upload.state === "uploading" ? `Learning ${upload.filename}…` : "Drop a PDF here"}
+                </h2>
+                <p className="text-[15px] text-muted">FAQ, menu, price list or policies · PDF only · up to 10 MB</p>
+                <label
+                  htmlFor="file"
+                  className="flex min-h-12 cursor-pointer items-center rounded-full bg-accent px-6 font-semibold text-white"
+                >
+                  Choose a file
+                </label>
+                <input id="file" type="file" accept="application/pdf" onChange={handleFileInput} className="sr-only" />
+              </div>
+
+              <div aria-live="polite">
+                {upload.state === "done" && (
+                  <p className="rounded-2xl bg-green-50 px-4 py-3 text-sm text-green-900">
+                    {upload.filename} is ready: Pearl learned it in {upload.chunks} pieces.
+                  </p>
+                )}
+                {upload.state === "error" && (
+                  <p role="alert" className="rounded-2xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm text-orange-900">
+                    {upload.filename}: {upload.message}
+                  </p>
+                )}
+              </div>
+            </section>
+
+            <aside className="flex min-w-0 flex-[1_1_340px] flex-col gap-3 rounded-3xl border border-line bg-white p-6">
+              <h2 className="text-lg font-semibold">What Pearl knows</h2>
+              {documents.length === 0 && <p className="text-sm text-muted">No documents yet. Upload your first PDF.</p>}
+              {documents.map((doc) => (
+                <div key={doc.id} className="flex gap-3 rounded-2xl bg-ground p-4">
+                  <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#4338CA" strokeWidth="1.8" className="flex-none">
+                    <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+                    <path d="M14 3v5h5" />
+                  </svg>
+                  <div className="min-w-0">
+                    <p className="break-all text-[15px] font-semibold">{doc.filename}</p>
+                    <p className="text-[13px] font-medium text-green-800">
+                      Ready · {doc.num_chunks} pieces · {new Date(doc.created_at).toLocaleDateString()}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </aside>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
