@@ -1,23 +1,23 @@
 """
-Delete ALL saved documents and chunks from the database (your local dev database).
+Delete ALL businesses, documents and chunks from your local dev database.
 
-Use it when you want to upload a fresh version of a PDF.
 Run from the backend folder:
 
     python -m scripts.reset_documents
 """
 
-from app.database import clear_all, count_chunks
+from app.database import clear_all, count_chunks, init_db
 
 
 def main() -> None:
+    init_db()
     before = count_chunks()
-    answer = input(f"This deletes all {before} saved chunks. Type 'yes' to continue: ")
+    answer = input(f"This deletes ALL businesses and all {before} saved chunks. Type 'yes' to continue: ")
     if answer.strip().lower() != "yes":
         print("Cancelled. Nothing was deleted.")
         return
     clear_all()
-    print(f"Done. Deleted {before} chunks. Upload your PDF again at http://localhost:8000/docs")
+    print("Done. Create a business again with: python -m scripts.create_business <slug> \"<Name>\"")
 
 
 if __name__ == "__main__":

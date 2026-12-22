@@ -7,8 +7,16 @@ Run only these tests:   pytest tests/test_database.py -v
 
 import pytest
 
-from app.database import count_chunks, list_documents, save_document, search_chunks
+from app.database import count_chunks, create_business, list_documents, save_document, search_chunks
 from app.embeddings import EMBEDDING_SIZE
+
+
+@pytest.fixture
+def two_shops(clean_db):
+    """Two businesses in the test database: a bakery and a restaurant."""
+    bakery = create_business("sunrise-bakery", "Sunrise Bakery", "hash-a")
+    taipei = create_business("house-of-taipei", "House of Taipei", "hash-b")
+    return bakery["id"], taipei["id"]
 
 
 def fake_vector(position: int) -> list[float]:
@@ -18,52 +26,82 @@ def fake_vector(position: int) -> list[float]:
     return vector
 
 
-def test_save_document_stores_every_chunk(clean_db):
-    save_document("bakery.pdf", ["chunk A", "chunk B"], [fake_vector(0), fake_vector(1)])
+def test_save_document_stores_every_chunk(two_shops):
+    bakery, taipei = two_shops
+    save_document(bakery, "bakery.pdf", ["chunk A", "chunk B"], [fake_vector(0), fake_vector(1)])
 
     assert count_chunks() == 2
 
 
-def test_search_returns_the_closest_chunk_first(clean_db):
+def test_search_returns_the_closest_chunk_first(two_shops):
+    bakery, taipei = two_shops
     save_document(
+        bakery,
         "bakery.pdf",
         ["opening hours", "delivery prices", "refund policy"],
         [fake_vector(0), fake_vector(1), fake_vector(2)],
     )
 
-    results = search_chunks(fake_vector(1), k=2)
+    results = search_chunks(bakery, fake_vector(1), k=2)
 
     assert results[0][0] == "delivery prices"
     assert results[0][1] == pytest.approx(1.0)  # same direction = perfect match
     assert len(results) == 2
 
 
-def test_chunks_and_vectors_must_match(clean_db):
+def test_chunks_and_vectors_must_match(two_shops):
+    bakery, taipei = two_shops
     with pytest.raises(ValueError):
-        save_document("bad.pdf", ["only one chunk"], [fake_vector(0), fake_vector(1)])
+        save_document(bakery, "bad.pdf", ["only one chunk"], [fake_vector(0), fake_vector(1)])
 
 
-def test_sql_injection_in_filename_is_stored_as_plain_text(clean_db):
+def test_sql_injection_in_filename_is_stored_as_plain_text(two_shops):
+    bakery, taipei = two_shops
     # LEARN (security): a hacker might name a file like this, hoping we run it as SQL.
     evil_name = "x'); DROP TABLE chunks; --"
-    save_document(evil_name, ["chunk"], [fake_vector(0)])
+    save_document(bakery, evil_name, ["chunk"], [fake_vector(0)])
 
     assert count_chunks() == 1  # the chunks table still exists - the attack did nothing
 
 
-def test_uploading_the_same_file_again_replaces_it(clean_db):
-    save_document("menu.pdf", ["old price RM5"], [fake_vector(0)])
-    save_document("menu.pdf", ["new price RM6", "new dish"], [fake_vector(0), fake_vector(1)])
+def test_uploading_the_same_file_again_replaces_it(two_shops):
+    bakery, taipei = two_shops
+    save_document(bakery, "menu.pdf", ["old price RM5"], [fake_vector(0)])
+    save_document(bakery, "menu.pdf", ["new price RM6", "new dish"], [fake_vector(0), fake_vector(1)])
 
-    documents = list_documents()
+    documents = list_documents(bakery)
     assert len(documents) == 1           # not two copies of menu.pdf
     assert documents[0]["num_chunks"] == 2
     assert count_chunks() == 2           # the old chunk is gone
 
 
-def test_list_documents_shows_each_file_with_its_chunk_count(clean_db):
-    save_document("faq.pdf", ["a", "b", "c"], [fake_vector(0), fake_vector(1), fake_vector(2)])
-    save_document("menu.pdf", ["d"], [fake_vector(3)])
+def test_list_documents_shows_each_file_with_its_chunk_count(two_shops):
+    bakery, taipei = two_shops
+    save_document(bakery, "faq.pdf", ["a", "b", "c"], [fake_vector(0), fake_vector(1), fake_vector(2)])
+    save_document(bakery, "menu.pdf", ["d"], [fake_vector(3)])
 
-    counts = {d["filename"]: d["num_chunks"] for d in list_documents()}
+    counts = {d["filename"]: d["num_chunks"] for d in list_documents(bakery)}
     assert counts == {"faq.pdf": 3, "menu.pdf": 1}
+
+
+def test_each_business_only_sees_its_own_chunks(two_shops):
+    # LEARN: the most important multi-tenancy test. The SAME question vector
+    # must never return the other shop's information.
+    bakery, taipei = two_shops
+    save_document(bakery, "faq.pdf", ["Bakery opens at 7am"], [fake_vector(0)])
+    save_document(taipei, "faq.pdf", ["Taipei opens at 11am"], [fake_vector(0)])
+
+    bakery_results = search_chunks(bakery, fake_vector(0), k=5)
+    taipei_results = search_chunks(taipei, fake_vector(0), k=5)
+
+    assert [text for text, _ in bakery_results] == ["Bakery opens at 7am"]
+    assert [text for text, _ in taipei_results] == ["Taipei opens at 11am"]
+
+
+def test_same_filename_in_another_business_is_not_replaced(two_shops):
+    bakery, taipei = two_shops
+    save_document(bakery, "menu.pdf", ["bakery menu"], [fake_vector(0)])
+    save_document(taipei, "menu.pdf", ["taipei menu"], [fake_vector(1)])
+
+    assert count_chunks(bakery) == 1
+    assert count_chunks(taipei) == 1

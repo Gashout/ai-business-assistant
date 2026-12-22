@@ -14,7 +14,7 @@ export default function Home() {
         shop&apos;s information.
       </p>
       <Link
-        href="/chat"
+        href="/chat/sunrise-bakery"
         className="rounded-full bg-accent px-7 py-4 font-semibold text-white shadow-lg shadow-accent/30 hover:bg-indigo-800"
       >
         See the live demo

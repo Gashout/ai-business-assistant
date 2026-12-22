@@ -15,9 +15,22 @@ export type ChatAnswer = {
   sources: string[];
 };
 
-/** Send a customer question to POST /chat and return Pearl's answer. */
-export async function askPearl(question: string): Promise<ChatAnswer> {
-  const response = await fetch(`${API_URL}/chat`, {
+export type Business = {
+  slug: string;
+  name: string;
+};
+
+/** Public info about a shop (its name), or null if no shop has this slug. */
+export async function getBusiness(slug: string): Promise<Business | null> {
+  const response = await fetch(`${API_URL}/businesses/${encodeURIComponent(slug)}`);
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error("Could not load this shop. Please try again.");
+  return response.json();
+}
+
+/** Send a customer question to ONE shop's Pearl and return the answer. */
+export async function askPearl(slug: string, question: string): Promise<ChatAnswer> {
+  const response = await fetch(`${API_URL}/businesses/${encodeURIComponent(slug)}/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ question }),
@@ -60,6 +73,7 @@ export type UploadResult = {
 /** Turn a backend error into a friendly sentence for the owner. */
 async function adminError(response: Response): Promise<Error> {
   if (response.status === 401) return new Error("Wrong admin key.");
+  if (response.status === 404) return new Error("This shop doesn't exist.");
   if (response.status === 413) return new Error("This file is too big. The maximum is 10 MB.");
   if (response.status === 503) {
     // Two different 503s: uploads switched off, or the AI is busy. The backend's
@@ -75,8 +89,8 @@ async function adminError(response: Response): Promise<Error> {
 }
 
 /** List the documents Pearl knows. Also used to check that the key is right. */
-export async function listDocuments(adminKey: string): Promise<DocumentInfo[]> {
-  const response = await fetch(`${API_URL}/documents`, {
+export async function listDocuments(slug: string, adminKey: string): Promise<DocumentInfo[]> {
+  const response = await fetch(`${API_URL}/businesses/${encodeURIComponent(slug)}/documents`, {
     headers: { "X-Admin-Key": adminKey },
   });
   if (!response.ok) throw await adminError(response);
@@ -84,12 +98,12 @@ export async function listDocuments(adminKey: string): Promise<DocumentInfo[]> {
 }
 
 /** Upload one PDF. Uploading the same filename again replaces the old version. */
-export async function uploadDocument(adminKey: string, file: File): Promise<UploadResult> {
+export async function uploadDocument(slug: string, adminKey: string, file: File): Promise<UploadResult> {
   // LEARN: FormData is how a browser sends a FILE (the same as /docs did for you).
   const form = new FormData();
   form.append("file", file);
 
-  const response = await fetch(`${API_URL}/documents`, {
+  const response = await fetch(`${API_URL}/businesses/${encodeURIComponent(slug)}/documents`, {
     method: "POST",
     headers: { "X-Admin-Key": adminKey }, // no Content-Type: the browser sets it for FormData
     body: form,

@@ -15,10 +15,12 @@ from pydantic import BaseModel, Field
 from app.answer import answer_question
 from app.chunking import chunk_text
 from app.config import settings
-from app.database import init_db, list_documents, save_document, search_chunks
+import psycopg
+
+from app.database import create_business, get_business, init_db, list_documents, save_document, search_chunks
 from app.embeddings import embed_documents, embed_query
 from app.pdf_reader import InvalidPDFError, extract_text_from_pdf
-from app.security import require_admin
+from app.security import hash_key, new_business_key, require_admin, require_business_admin
 
 
 @asynccontextmanager
@@ -65,9 +67,43 @@ def version() -> dict:
     return {"version": app.version}
 
 
-@app.post("/documents", dependencies=[Depends(require_admin)])
-async def upload_document(file: UploadFile) -> dict:
-    """Upload a PDF, read its text and cut it into chunks."""
+# ---------------------------------------------------------------------------
+# Businesses (multi-tenancy): each shop has its own documents and chat.
+# ---------------------------------------------------------------------------
+
+class NewBusiness(BaseModel):
+    # LEARN: a "slug" is the short name used in web addresses: /chat/sunrise-bakery
+    # The pattern only allows lowercase letters, numbers and dashes (safe in URLs).
+    slug: str = Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$", min_length=3, max_length=40)
+    name: str = Field(min_length=1, max_length=80)
+
+
+@app.post("/businesses", status_code=201, dependencies=[Depends(require_admin)])
+def add_business(new: NewBusiness) -> dict:
+    """
+    Only YOU (platform admin) create a business. The response contains the shop
+    owner's key. It is shown ONLY ONCE: we store just its hash, so we can't show it again.
+    """
+    key = new_business_key()
+    try:
+        business = create_business(new.slug, new.name, hash_key(key))
+    except psycopg.errors.UniqueViolation:
+        raise HTTPException(status_code=409, detail="A business with this slug already exists.")
+    return {"slug": business["slug"], "name": business["name"], "admin_key": key}
+
+
+@app.get("/businesses/{slug}")
+def business_info(slug: str) -> dict:
+    """Public info for the chat page header (never the key hash!)."""
+    business = get_business(slug)
+    if business is None:
+        raise HTTPException(status_code=404, detail="Business not found.")
+    return {"slug": business["slug"], "name": business["name"]}
+
+
+@app.post("/businesses/{slug}/documents")
+async def upload_document(file: UploadFile, business: dict = Depends(require_business_admin)) -> dict:
+    """Upload a PDF for ONE business: read its text, cut it into chunks, save them."""
     if file.content_type != "application/pdf":
         raise HTTPException(status_code=400, detail="Only PDF files are accepted.")
 
@@ -87,14 +123,13 @@ async def upload_document(file: UploadFile) -> dict:
     chunks = chunk_text(text)
     preview = chunks[0] if chunks else ""
 
-    # NEW (Step B): turn the chunks into numbers ONCE, and save them in the database.
     try:
         vectors = embed_documents(chunks)
     except Exception as error:
         print(f"[upload] Embedding failed: {type(error).__name__}: {error}")
         raise HTTPException(status_code=503, detail="The AI service is busy. Please try again in a moment.")
 
-    document_id = save_document(file.filename, chunks, vectors)
+    document_id = save_document(business["id"], file.filename, chunks, vectors)
 
     return {
         "document_id": document_id,
@@ -105,14 +140,14 @@ async def upload_document(file: UploadFile) -> dict:
     }
 
 
-@app.get("/documents", dependencies=[Depends(require_admin)])
-def get_documents() -> list[dict]:
-    """The admin page uses this to show what Pearl currently knows."""
-    return list_documents()
+@app.get("/businesses/{slug}/documents")
+def get_documents(business: dict = Depends(require_business_admin)) -> list[dict]:
+    """The admin page uses this to show what Pearl knows for this business."""
+    return list_documents(business["id"])
 
 
 # ---------------------------------------------------------------------------
-# Step C: the chat endpoint
+# The chat endpoint (public: customers need no key)
 # ---------------------------------------------------------------------------
 
 MIN_SCORE = 0.5  # chunks less similar than this are ignored (probably unrelated)
@@ -129,30 +164,21 @@ class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=500)
 
 
-@app.post("/chat")
-def chat(request: ChatRequest) -> dict:
-    """
-    A customer asks a question; we answer from the saved documents.
+@app.post("/businesses/{slug}/chat")
+def chat(slug: str, request: ChatRequest) -> dict:
+    """A customer asks ONE business a question; we answer from THAT business's documents only."""
+    business = get_business(slug)
+    if business is None:
+        raise HTTPException(status_code=404, detail="Business not found.")
 
-    TODO (Ahmed - Step C challenge). Steps:
-      1. Turn the question into numbers:      embed_query(request.question)
-         If it fails -> raise HTTPException(status_code=503, ...)
-      2. Find the 3 closest chunks:            search_chunks(question_vector, k=3)
-      3. Keep only good matches:               score >= MIN_SCORE
-      4. Ask Gemini to write the answer:       answer_question(request.question, context)
-      5. Return {"answer": ..., "sources": context}
-    Run: pytest tests/test_chat.py -v
-    """
-    # 1. Question → numbers
+    # 1. Question -> numbers
     try:
         question_vector = embed_query(request.question)
-
     except Exception:
-
         raise HTTPException(status_code=503, detail="The AI service is busy. Please try again in a moment.")
 
-    # 2. Find the 3 closest chunks in the database
-    results = search_chunks(question_vector, k=3)
+    # 2. Find the 3 closest chunks, in THIS business's documents only
+    results = search_chunks(business["id"], question_vector, k=3)
 
     # 3. Keep only the good matches
     context = [content for content, score in results if score >= MIN_SCORE]

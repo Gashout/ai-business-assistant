@@ -1,5 +1,5 @@
 """
-Tests for reading PDFs and the POST /documents upload endpoint.
+Tests for reading PDFs and the POST /businesses/{slug}/documents upload endpoint.
 
 Run only these tests:   pytest tests/test_documents.py -v
 """
@@ -12,12 +12,15 @@ from fastapi.testclient import TestClient
 from app.config import settings
 from app.main import app
 from app.pdf_reader import extract_text_from_pdf
+from app.security import hash_key
 
 client = TestClient(app)
 FIXTURES = Path(__file__).parent / "fixtures"
 SAMPLE_PDF = FIXTURES / "sunrise_bakery_faq.pdf"
 NOT_A_PDF = FIXTURES / "not_a_pdf.txt"
-ADMIN_KEY = "test-admin-key-123"
+ADMIN_KEY = "test-platform-key-123"      # YOUR master key (platform admin)
+BAKERY_KEY = "test-bakery-owner-key-456"  # the bakery owner's own key
+BAKERY = {"id": 1, "slug": "sunrise-bakery", "name": "Sunrise Bakery", "admin_key_hash": hash_key(BAKERY_KEY)}
 
 
 @pytest.fixture(autouse=True)
@@ -32,7 +35,8 @@ def fake_ai_and_database(monkeypatch):
     def fake_embed_documents(chunks):
         return [[0.0] * 768 for _ in chunks]
 
-    def fake_save_document(filename, chunks, vectors):
+    def fake_save_document(business_id, filename, chunks, vectors):
+        saved["business_id"] = business_id
         saved["filename"] = filename
         saved["num_chunks"] = len(chunks)
         return 1
@@ -40,6 +44,8 @@ def fake_ai_and_database(monkeypatch):
     monkeypatch.setattr("app.main.embed_documents", fake_embed_documents)
     monkeypatch.setattr("app.main.save_document", fake_save_document)
     monkeypatch.setattr(settings, "admin_key", ADMIN_KEY)
+    # Fake database lookup: only "sunrise-bakery" exists.
+    monkeypatch.setattr("app.security.get_business", lambda slug: BAKERY if slug == "sunrise-bakery" else None)
     return saved
 
 
@@ -53,12 +59,12 @@ def test_pdf_reader_finds_the_text():
 
 # ---------- Part 2: the upload endpoint (YOUR challenge) ----------
 
-def upload(path: Path, content_type: str, key: str | None = ADMIN_KEY):
-    """Helper: send a file to POST /documents, like the admin page would."""
+def upload(path: Path, content_type: str, key: str | None = BAKERY_KEY, slug: str = "sunrise-bakery"):
+    """Helper: send a file to POST /businesses/{slug}/documents, like the admin page would."""
     headers = {"X-Admin-Key": key} if key is not None else {}
     with path.open("rb") as file:
         return client.post(
-            "/documents",
+            f"/businesses/{slug}/documents",
             files={"file": (path.name, file, content_type)},
             headers=headers,
         )
@@ -114,9 +120,9 @@ def test_too_big_file_is_rejected():
     # LEARN: 10 * 1024 * 1024 bytes = 10 MB. We send 1 byte MORE than the limit.
     too_big = b"%PDF-1.4\n" + b"0" * (10 * 1024 * 1024)
     response = client.post(
-        "/documents",
+        "/businesses/sunrise-bakery/documents",
         files={"file": ("huge.pdf", too_big, "application/pdf")},
-        headers={"X-Admin-Key": ADMIN_KEY},
+        headers={"X-Admin-Key": BAKERY_KEY},
     )
 
     assert response.status_code == 413  # 413 = "Payload Too Large"
@@ -131,7 +137,12 @@ def test_pdf_without_text_is_rejected():
     assert "no text" in response.json()["detail"].lower()
 
 
-# ---------- Security: the admin key ----------
+# ---------- Security: who can upload ----------
+
+def test_upload_saves_to_the_right_business(fake_ai_and_database):
+    upload(SAMPLE_PDF, "application/pdf")
+    assert fake_ai_and_database["business_id"] == BAKERY["id"]
+
 
 def test_upload_without_key_is_refused():
     response = upload(SAMPLE_PDF, "application/pdf", key=None)
@@ -143,17 +154,28 @@ def test_upload_with_wrong_key_is_refused():
     assert response.status_code == 401
 
 
-def test_uploads_are_off_when_no_admin_key_is_set(monkeypatch):
-    # "Fail closed": forgetting to set ADMIN_KEY must NOT open the door to everyone.
+def test_platform_admin_can_upload_for_any_business():
+    response = upload(SAMPLE_PDF, "application/pdf", key=ADMIN_KEY)
+    assert response.status_code == 200
+
+
+def test_upload_to_unknown_business_is_404():
+    response = upload(SAMPLE_PDF, "application/pdf", slug="no-such-shop")
+    assert response.status_code == 404
+
+
+def test_owner_key_still_works_when_admin_key_is_not_set(monkeypatch):
+    # No platform ADMIN_KEY = nobody is platform admin ("fail closed"),
+    # but each shop's own key keeps working.
     monkeypatch.setattr(settings, "admin_key", "")
-    response = upload(SAMPLE_PDF, "application/pdf", key="anything")
-    assert response.status_code == 503
+    assert upload(SAMPLE_PDF, "application/pdf", key=BAKERY_KEY).status_code == 200
+    assert upload(SAMPLE_PDF, "application/pdf", key="").status_code == 401
 
 
 def test_list_documents_needs_the_key(monkeypatch):
-    monkeypatch.setattr("app.main.list_documents", lambda: [{"id": 1, "filename": "faq.pdf"}])
+    monkeypatch.setattr("app.main.list_documents", lambda business_id: [{"id": 1, "filename": "faq.pdf"}])
 
-    assert client.get("/documents").status_code == 401
-    response = client.get("/documents", headers={"X-Admin-Key": ADMIN_KEY})
+    assert client.get("/businesses/sunrise-bakery/documents").status_code == 401
+    response = client.get("/businesses/sunrise-bakery/documents", headers={"X-Admin-Key": BAKERY_KEY})
     assert response.status_code == 200
     assert response.json()[0]["filename"] == "faq.pdf"
