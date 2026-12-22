@@ -1,10 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { ChangeEvent, DragEvent, FormEvent, useEffect, useState } from "react";
+import { ChangeEvent, DragEvent, FormEvent, useEffect, useState, useSyncExternalStore } from "react";
 
 import Orb from "@/components/Orb";
-import { Business, DocumentInfo, getBusiness, listDocuments, uploadDocument } from "@/lib/api";
+import { Business, DocumentInfo, getBusiness, keyStorageName, listDocuments, uploadDocument } from "@/lib/api";
 
 // LEARN: where do we keep the admin key in the browser?
 //  - localStorage   = stays forever, even after closing the browser (risky on a shared computer)
@@ -19,7 +19,7 @@ type UploadStatus =
   | { state: "error"; filename: string; message: string };
 
 export default function AdminScreen({ slug }: { slug: string }) {
-  const KEY_STORAGE = `pearl-admin-key:${slug}`; // one saved key per shop
+  const KEY_STORAGE = keyStorageName(slug); // one saved key per shop
   const [business, setBusiness] = useState<Business | null | undefined>(undefined);
   const [keyInput, setKeyInput] = useState("");
   const [adminKey, setAdminKey] = useState<string | null>(null);
@@ -28,6 +28,11 @@ export default function AdminScreen({ slug }: { slug: string }) {
   const [documents, setDocuments] = useState<DocumentInfo[]>([]);
   const [upload, setUpload] = useState<UploadStatus>({ state: "idle" });
   const [dragging, setDragging] = useState(false);
+  // The site's address (https://...) only exists in the browser, not on the server.
+  // useSyncExternalStore reads it safely: "" on the server, the real one in the browser.
+  const origin = useSyncExternalStore(noSubscribe, () => window.location.origin, () => "");
+  const chatLink = `${origin}/chat/${slug}`;
+  const [linkCopied, setLinkCopied] = useState(false);
 
   // When the page opens: load the shop's name, and reuse a key saved earlier in this tab.
   useEffect(() => {
@@ -89,6 +94,13 @@ export default function AdminScreen({ slug }: { slug: string }) {
     }
   }
 
+  async function copyChatLink() {
+    await navigator.clipboard.writeText(chatLink);
+    setLinkCopied(true);
+  }
+
+  const hasDocuments = documents.length > 0;
+
   function handleFileInput(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (file) void sendFile(file);
@@ -131,6 +143,38 @@ export default function AdminScreen({ slug }: { slug: string }) {
             Pearl only answers from what you upload here. Keep these up to date.
           </p>
         </div>
+
+        {adminKey && business && (
+          <section aria-label="Getting started" className="flex flex-col gap-4">
+            {business.plan === "trial" && (
+              <p className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl bg-accent-soft px-5 py-3 text-[15px]">
+                <strong>Free trial</strong>
+                <span className="text-muted">
+                  {business.messages_left} of 3 free answers left · upload up to 3 times
+                </span>
+                <Link href={`/demo?shop=${encodeURIComponent(slug)}`} className="font-semibold text-accent">
+                  Get unlimited →
+                </Link>
+              </p>
+            )}
+            <ol className="grid gap-4 md:grid-cols-3">
+              <Step number={1} done={hasDocuments} title="Upload your menu or FAQ">
+                A PDF with hours, prices, delivery, halal and parking.
+              </Step>
+              <Step number={2} done={false} title="Test your Pearl">
+                <Link href={`/chat/${slug}`} className="font-semibold text-accent">Ask a question →</Link>
+              </Step>
+              <Step number={3} done={linkCopied} title="Share your chat link">
+                <span className="flex flex-wrap items-center gap-2">
+                  <code className="break-all text-xs">{chatLink}</code>
+                  <button type="button" onClick={copyChatLink} className="rounded-full border border-line bg-white px-3 py-1 text-xs font-semibold">
+                    {linkCopied ? "Copied ✓" : "Copy"}
+                  </button>
+                </span>
+              </Step>
+            </ol>
+          </section>
+        )}
 
         {!adminKey ? (
           <form onSubmit={handleUnlock} className="flex max-w-xl flex-col gap-3 rounded-3xl border border-line bg-white p-6">
@@ -225,5 +269,26 @@ export default function AdminScreen({ slug }: { slug: string }) {
         )}
       </main>
     </div>
+  );
+}
+
+const noSubscribe = () => () => {}; // the address never changes while the page is open
+
+function Step({ number, done, title, children }: { number: number; done: boolean; title: string; children: React.ReactNode }) {
+  return (
+    <li className="flex gap-4 rounded-3xl border border-line bg-white p-5">
+      <span
+        className={`flex size-9 flex-none items-center justify-center rounded-full font-display font-bold ${
+          done ? "bg-green-700 text-white" : "bg-accent-soft text-accent"
+        }`}
+        aria-label={done ? "Done" : `Step ${number}`}
+      >
+        {done ? "✓" : number}
+      </span>
+      <div className="flex min-w-0 flex-col gap-1">
+        <p className="font-semibold">{title}</p>
+        <div className="text-sm text-muted">{children}</div>
+      </div>
+    </li>
   );
 }

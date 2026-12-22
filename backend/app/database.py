@@ -6,10 +6,12 @@ LEARN (basic English):
     it has its own documents, and its chat must only ever see ITS OWN chunks.
     This idea is called "multi-tenancy" (many tenants, one system).
 
-Three tables:
-    businesses: one row per shop          (id, slug, name, admin_key_hash, created_at)
+Four tables:
+    businesses: one row per shop          (id, slug, name, admin_key_hash, plan, usage counters...)
     documents:  one row per uploaded PDF  (id, business_id, filename, created_at)
     chunks:     one row per chunk         (id, document_id, chunk_index, content, embedding)
+
+    demo_requests: people who filled the "Book a demo" form (your future customers!)
 
 A chunk belongs to a document, and a document belongs to a business.
 So to know a chunk's business, we JOIN chunks -> documents.
@@ -42,6 +44,29 @@ def init_db() -> None:
                 name            TEXT NOT NULL,
                 admin_key_hash  TEXT NOT NULL,
                 created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+            """
+        )
+        # Free trial columns (a migration, like business_id below).
+        # plan: 'trial' (free, limited) or 'active' (paying customer, no limits).
+        # Shops made before this change, or by you, are 'active'.
+        for column in (
+            "plan TEXT NOT NULL DEFAULT 'active'",
+            "messages_used INTEGER NOT NULL DEFAULT 0",
+            "uploads_used INTEGER NOT NULL DEFAULT 0",
+            "contact_email TEXT",
+        ):
+            connection.execute(f"ALTER TABLE businesses ADD COLUMN IF NOT EXISTS {column}")
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS demo_requests (
+                id             SERIAL PRIMARY KEY,
+                name           TEXT NOT NULL,
+                email          TEXT NOT NULL,
+                phone          TEXT,
+                business_slug  TEXT,
+                message        TEXT,
+                created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
             )
             """
         )
@@ -79,27 +104,107 @@ def init_db() -> None:
 # Businesses
 # ---------------------------------------------------------------------------
 
-def create_business(slug: str, name: str, admin_key_hash: str) -> dict:
+def create_business(
+    slug: str, name: str, admin_key_hash: str, plan: str = "active", contact_email: str | None = None
+) -> dict:
     """Add a new business. Raises psycopg.errors.UniqueViolation if the slug is taken."""
     with get_connection() as connection:
         business_id = connection.execute(
-            "INSERT INTO businesses (slug, name, admin_key_hash) VALUES (%s, %s, %s) RETURNING id",
-            (slug, name, admin_key_hash),
+            "INSERT INTO businesses (slug, name, admin_key_hash, plan, contact_email) "
+            "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+            (slug, name, admin_key_hash, plan, contact_email),
         ).fetchone()[0]
-    return {"id": business_id, "slug": slug, "name": name}
+    return {"id": business_id, "slug": slug, "name": name, "plan": plan}
 
 
 def get_business(slug: str) -> dict | None:
     """Find a business by its slug (like "sunrise-bakery"). None if it doesn't exist."""
     with get_connection() as connection:
         row = connection.execute(
-            "SELECT id, slug, name, admin_key_hash FROM businesses WHERE slug = %s",
+            "SELECT id, slug, name, admin_key_hash, plan, messages_used, uploads_used "
+            "FROM businesses WHERE slug = %s",
             (slug,),
         ).fetchone()
     if row is None:
         return None
-    business_id, slug, name, admin_key_hash = row
-    return {"id": business_id, "slug": slug, "name": name, "admin_key_hash": admin_key_hash}
+    business_id, slug, name, admin_key_hash, plan, messages_used, uploads_used = row
+    return {
+        "id": business_id,
+        "slug": slug,
+        "name": name,
+        "admin_key_hash": admin_key_hash,
+        "plan": plan,
+        "messages_used": messages_used,
+        "uploads_used": uploads_used,
+    }
+
+
+TRIAL_COUNTERS = ("messages_used", "uploads_used")  # the only columns use_trial may touch
+
+
+def use_trial(business_id: int, counter: str, limit: int) -> bool:
+    """
+    Try to use ONE free message (or upload). Returns True if allowed, False if the trial is finished.
+    'active' shops are always allowed (their counter still goes up, for statistics).
+
+    LEARN: the check and the +1 happen in ONE SQL command. If we did "read the
+    number, check it in Python, then save +1", two customers clicking at the SAME
+    moment could both read 2 and both get the "last" free answer. That bug is
+    called a "race condition". Doing it in one UPDATE makes it impossible.
+    """
+    if counter not in TRIAL_COUNTERS:  # never put unknown text into SQL
+        raise ValueError(f"Unknown counter: {counter}")
+    with get_connection() as connection:
+        row = connection.execute(
+            f"UPDATE businesses SET {counter} = {counter} + 1 "
+            f"WHERE id = %s AND (plan = 'active' OR {counter} < %s) RETURNING id",
+            (business_id, limit),
+        ).fetchone()
+    return row is not None
+
+
+def activate_business(slug: str) -> bool:
+    """Turn a trial shop into a paying ('active') shop. False if the slug doesn't exist."""
+    with get_connection() as connection:
+        row = connection.execute(
+            "UPDATE businesses SET plan = 'active' WHERE slug = %s RETURNING id", (slug,)
+        ).fetchone()
+    return row is not None
+
+
+# ---------------------------------------------------------------------------
+# Demo requests (the "Book a demo" form)
+# ---------------------------------------------------------------------------
+
+def save_demo_request(
+    name: str, email: str, phone: str | None, business_slug: str | None, message: str | None
+) -> int:
+    with get_connection() as connection:
+        return connection.execute(
+            "INSERT INTO demo_requests (name, email, phone, business_slug, message) "
+            "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+            (name, email, phone, business_slug, message),
+        ).fetchone()[0]
+
+
+def list_demo_requests() -> list[dict]:
+    with get_connection() as connection:
+        rows = connection.execute(
+            "SELECT id, name, email, phone, business_slug, message, created_at "
+            "FROM demo_requests ORDER BY created_at DESC, id DESC"
+        ).fetchall()
+    return [
+        {
+            "id": id_,
+            "name": name,
+            "email": email,
+            "phone": phone,
+            "business_slug": business_slug,
+            "message": message,
+            "created_at": created_at.isoformat(),
+        }
+        for id_, name, email, phone, business_slug, message, created_at in rows
+    ]
 
 
 def list_businesses() -> list[dict]:
@@ -204,4 +309,4 @@ def count_chunks(business_id: int | None = None) -> int:
 def clear_all() -> None:
     """Delete everything. Used by tests and the reset script."""
     with get_connection() as connection:
-        connection.execute("TRUNCATE chunks, documents, businesses RESTART IDENTITY")
+        connection.execute("TRUNCATE chunks, documents, businesses, demo_requests RESTART IDENTITY")

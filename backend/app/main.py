@@ -8,7 +8,7 @@ to /health, run this function and return its result as JSON.
 
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -17,7 +17,19 @@ from app.chunking import chunk_text
 from app.config import settings
 import psycopg
 
-from app.database import create_business, get_business, init_db, list_documents, save_document, search_chunks
+from app.database import (
+    activate_business,
+    create_business,
+    get_business,
+    init_db,
+    list_demo_requests,
+    list_documents,
+    save_demo_request,
+    save_document,
+    search_chunks,
+    use_trial,
+)
+from app.rate_limit import client_ip, demo_limiter, signup_limiter
 from app.embeddings import embed_documents, embed_query
 from app.pdf_reader import InvalidPDFError, extract_text_from_pdf
 from app.security import hash_key, new_business_key, require_admin, require_business_admin
@@ -71,17 +83,57 @@ def version() -> dict:
 # Businesses (multi-tenancy): each shop has its own documents and chat.
 # ---------------------------------------------------------------------------
 
+# Free trial: a new shop can try Pearl a few times, then must contact us.
+TRIAL_MESSAGES = 3
+TRIAL_UPLOADS = 3
+
+SLUG_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"
+# LEARN: a simple email check (something@something.something). Real proof that
+# the email works needs a confirmation email; we'll add that later.
+EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+
+
 class NewBusiness(BaseModel):
     # LEARN: a "slug" is the short name used in web addresses: /chat/sunrise-bakery
     # The pattern only allows lowercase letters, numbers and dashes (safe in URLs).
-    slug: str = Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$", min_length=3, max_length=40)
+    slug: str = Field(pattern=SLUG_PATTERN, min_length=3, max_length=40)
     name: str = Field(min_length=1, max_length=80)
+
+
+class SignUp(NewBusiness):
+    email: str = Field(pattern=EMAIL_PATTERN, max_length=120)
+
+
+def public_info(business: dict) -> dict:
+    """What anyone may see about a shop. NEVER the key hash or the email."""
+    trial = business.get("plan") == "trial"
+    return {
+        "slug": business["slug"],
+        "name": business["name"],
+        "plan": business.get("plan", "active"),
+        "messages_left": max(0, TRIAL_MESSAGES - business.get("messages_used", 0)) if trial else None,
+    }
+
+
+@app.post("/signup", status_code=201)
+def sign_up(new: SignUp, request: Request) -> dict:
+    """
+    PUBLIC: any shop owner can create a FREE TRIAL Pearl by themselves.
+    Protected by a rate limit, and the trial has only a few free answers.
+    """
+    signup_limiter.check(client_ip(request))
+    key = new_business_key()
+    try:
+        business = create_business(new.slug, new.name, hash_key(key), plan="trial", contact_email=new.email)
+    except psycopg.errors.UniqueViolation:
+        raise HTTPException(status_code=409, detail="This shop link is already taken. Please choose another one.")
+    return {"slug": business["slug"], "name": business["name"], "admin_key": key}
 
 
 @app.post("/businesses", status_code=201, dependencies=[Depends(require_admin)])
 def add_business(new: NewBusiness) -> dict:
     """
-    Only YOU (platform admin) create a business. The response contains the shop
+    Only YOU (platform admin) create a business this way: no trial limits. The response contains the shop
     owner's key. It is shown ONLY ONCE: we store just its hash, so we can't show it again.
     """
     key = new_business_key()
@@ -98,7 +150,15 @@ def business_info(slug: str) -> dict:
     business = get_business(slug)
     if business is None:
         raise HTTPException(status_code=404, detail="Business not found.")
-    return {"slug": business["slug"], "name": business["name"]}
+    return public_info(business)
+
+
+@app.post("/businesses/{slug}/activate", dependencies=[Depends(require_admin)])
+def activate(slug: str) -> dict:
+    """Only YOU: after a shop owner pays, remove their trial limits."""
+    if not activate_business(slug):
+        raise HTTPException(status_code=404, detail="Business not found.")
+    return {"slug": slug, "plan": "active"}
 
 
 @app.post("/businesses/{slug}/documents")
@@ -119,6 +179,10 @@ async def upload_document(file: UploadFile, business: dict = Depends(require_bus
 
     if not text.strip():
         raise HTTPException(status_code=422, detail="This PDF has no text.")
+
+    # Trial check AFTER the free checks above, and BEFORE the paid AI call below.
+    if not use_trial(business["id"], "uploads_used", TRIAL_UPLOADS):
+        raise HTTPException(status_code=402, detail="Your free trial uploads are finished. Book a demo to continue.")
 
     chunks = chunk_text(text)
     preview = chunks[0] if chunks else ""
@@ -147,6 +211,32 @@ def get_documents(business: dict = Depends(require_business_admin)) -> list[dict
 
 
 # ---------------------------------------------------------------------------
+# "Book a demo" form
+# ---------------------------------------------------------------------------
+
+class DemoRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    email: str = Field(pattern=EMAIL_PATTERN, max_length=120)
+    phone: str | None = Field(default=None, max_length=30)
+    business_slug: str | None = Field(default=None, max_length=40)
+    message: str | None = Field(default=None, max_length=1000)
+
+
+@app.post("/demo-requests", status_code=201)
+def book_demo(demo: DemoRequest, request: Request) -> dict:
+    """PUBLIC: a shop owner asks you for a demo. Saved so you can contact them."""
+    demo_limiter.check(client_ip(request))
+    request_id = save_demo_request(demo.name, demo.email, demo.phone, demo.business_slug, demo.message)
+    return {"id": request_id}
+
+
+@app.get("/demo-requests", dependencies=[Depends(require_admin)])
+def get_demo_requests() -> list[dict]:
+    """Only YOU: read who wants a demo."""
+    return list_demo_requests()
+
+
+# ---------------------------------------------------------------------------
 # The chat endpoint (public: customers need no key)
 # ---------------------------------------------------------------------------
 
@@ -171,6 +261,11 @@ def chat(slug: str, request: ChatRequest) -> dict:
     if business is None:
         raise HTTPException(status_code=404, detail="Business not found.")
 
+    # 0. Free trial: is there a free answer left? (Checked BEFORE we pay for any AI call.)
+    # LEARN: 402 = "Payment Required", the HTTP code made for exactly this.
+    if not use_trial(business["id"], "messages_used", TRIAL_MESSAGES):
+        raise HTTPException(status_code=402, detail="This Pearl's free trial is finished.")
+
     # 1. Question -> numbers
     try:
         question_vector = embed_query(request.question)
@@ -186,5 +281,8 @@ def chat(slug: str, request: ChatRequest) -> dict:
     # 4. Gemini writes the answer
     answer = answer_question(request.question, context)
 
-    # 5. Send it back
-    return {"answer": answer, "sources": context}
+    # 5. Send it back (+ how many free answers are left, so the page can show it)
+    messages_left = None
+    if business.get("plan") == "trial":
+        messages_left = max(0, TRIAL_MESSAGES - business.get("messages_used", 0) - 1)
+    return {"answer": answer, "sources": context, "messages_left": messages_left}

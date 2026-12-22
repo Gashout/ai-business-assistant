@@ -43,6 +43,7 @@ def fake_ai_and_database(monkeypatch):
 
     monkeypatch.setattr("app.main.embed_documents", fake_embed_documents)
     monkeypatch.setattr("app.main.save_document", fake_save_document)
+    monkeypatch.setattr("app.main.use_trial", lambda business_id, counter, limit: True)
     monkeypatch.setattr(settings, "admin_key", ADMIN_KEY)
     # Fake database lookup: only "sunrise-bakery" exists.
     monkeypatch.setattr("app.security.get_business", lambda slug: BAKERY if slug == "sunrise-bakery" else None)
@@ -179,3 +180,9 @@ def test_list_documents_needs_the_key(monkeypatch):
     response = client.get("/businesses/sunrise-bakery/documents", headers={"X-Admin-Key": BAKERY_KEY})
     assert response.status_code == 200
     assert response.json()[0]["filename"] == "faq.pdf"
+
+
+def test_upload_when_trial_uploads_are_finished_is_402(monkeypatch):
+    monkeypatch.setattr("app.main.use_trial", lambda business_id, counter, limit: False)
+    response = upload(FIXTURES / "sunrise_bakery_faq.pdf", "application/pdf")
+    assert response.status_code == 402

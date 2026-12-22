@@ -61,3 +61,18 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .orb, .orb::after { animation: none; }
 }
+
+/* One shared look for text boxes in forms (start, login, demo). */
+@utility input {
+  min-height: 3rem;
+  width: 100%;
+  border-radius: 1rem;
+  border: 1px solid var(--color-line);
+  background: var(--color-ground);
+  padding: 0 1rem;
+  font-size: 1rem;
+  outline: none;
+  &:focus {
+    border-color: var(--color-accent);
+  }
+}

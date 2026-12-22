@@ -21,6 +21,10 @@ def fake_get_business(slug):
     return BAKERY if slug == "sunrise-bakery" else None
 
 
+def fake_use_trial(business_id, counter, limit):
+    return True  # a free answer is still available
+
+
 @pytest.fixture
 def fakes(monkeypatch):
     """Fake Gemini + fake database. `calls` records what our endpoint did."""
@@ -47,6 +51,7 @@ def fakes(monkeypatch):
     monkeypatch.setattr("app.main.search_chunks", fake_search_chunks)
     monkeypatch.setattr("app.main.answer_question", fake_answer_question)
     monkeypatch.setattr("app.main.get_business", fake_get_business)
+    monkeypatch.setattr("app.main.use_trial", fake_use_trial)
     return calls
 
 
@@ -87,6 +92,7 @@ def test_chat_when_ai_is_down_returns_503(monkeypatch):
 
     monkeypatch.setattr("app.main.embed_query", broken_embed_query)
     monkeypatch.setattr("app.main.get_business", fake_get_business)
+    monkeypatch.setattr("app.main.use_trial", fake_use_trial)
     response = client.post(CHAT_URL, json={"question": "When are you open?"})
 
     assert response.status_code == 503
@@ -100,3 +106,24 @@ def test_chat_searches_only_this_business(fakes):
 def test_chat_with_unknown_business_is_404(fakes):
     response = client.post("/businesses/no-such-shop/chat", json={"question": "Hello?"})
     assert response.status_code == 404
+
+
+def test_chat_when_trial_is_finished_is_402_and_costs_no_ai(fakes, monkeypatch):
+    monkeypatch.setattr("app.main.use_trial", lambda business_id, counter, limit: False)
+    response = client.post(CHAT_URL, json={"question": "When are you open?"})
+
+    assert response.status_code == 402
+    assert "embedded" not in fakes  # we stopped BEFORE paying for Gemini
+
+
+def test_chat_tells_a_trial_shop_how_many_answers_are_left(fakes, monkeypatch):
+    trial_bakery = {**BAKERY, "plan": "trial", "messages_used": 1}
+    monkeypatch.setattr("app.main.get_business", lambda slug: trial_bakery)
+    response = client.post(CHAT_URL, json={"question": "When are you open?"})
+
+    assert response.json()["messages_left"] == 1  # 3 free, 1 used before, 1 now
+
+
+def test_chat_for_an_active_shop_has_no_limit_shown(fakes):
+    response = client.post(CHAT_URL, json={"question": "When are you open?"})
+    assert response.json()["messages_left"] is None

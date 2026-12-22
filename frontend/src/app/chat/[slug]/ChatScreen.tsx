@@ -6,7 +6,7 @@ import Link from "next/link";
 import { FormEvent, useEffect, useRef, useState } from "react";
 
 import Orb from "@/components/Orb";
-import { askPearl, Business, getBusiness } from "@/lib/api";
+import { askPearl, Business, getBusiness, TrialOverError } from "@/lib/api";
 
 type Message = {
   role: "customer" | "pearl";
@@ -24,12 +24,18 @@ export default function ChatScreen({ slug }: { slug: string }) {
   const [input, setInput] = useState("");
   const [thinking, setThinking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Free trial: how many answers are left (null = paying shop, no limit).
+  const [messagesLeft, setMessagesLeft] = useState<number | null>(null);
+  const trialOver = messagesLeft === 0;
   const bottomRef = useRef<HTMLDivElement>(null);
 
   // Load the shop's name once, when the page opens.
   useEffect(() => {
     getBusiness(slug)
-      .then(setBusiness)
+      .then((found) => {
+        setBusiness(found);
+        setMessagesLeft(found?.messages_left ?? null);
+      })
       .catch(() => setBusiness(null));
   }, [slug]);
 
@@ -40,7 +46,7 @@ export default function ChatScreen({ slug }: { slug: string }) {
 
   async function send(question: string) {
     const text = question.trim();
-    if (!text || thinking) return; // ignore empty questions and double-clicks
+    if (!text || thinking || trialOver) return; // ignore empty questions and double-clicks
 
     setError(null);
     setInput("");
@@ -53,7 +59,12 @@ export default function ChatScreen({ slug }: { slug: string }) {
         ...previous,
         { role: "pearl", text: result.answer, sources: result.sources },
       ]);
+      setMessagesLeft(result.messages_left);
     } catch (err) {
+      if (err instanceof TrialOverError) {
+        setMessagesLeft(0); // shows the "trial finished" card instead of the input
+        return;
+      }
       setError(err instanceof Error ? err.message : "Something went wrong.");
     } finally {
       setThinking(false); // runs whether it worked or failed
@@ -163,7 +174,21 @@ export default function ChatScreen({ slug }: { slug: string }) {
       </main>
 
       <footer className="border-t border-line bg-white/80 px-4 pb-6 pt-4">
+        {trialOver ? (
+          <div className="mx-auto flex max-w-3xl flex-col items-center gap-3 rounded-3xl bg-accent-soft px-6 py-6 text-center">
+            <p className="text-lg font-semibold">This Pearl&apos;s free trial is finished ✨</p>
+            <p className="text-sm text-muted">Is this your shop? Book a demo to get unlimited answers, WhatsApp and more.</p>
+            <Link href={`/demo?shop=${encodeURIComponent(slug)}`} className="rounded-full bg-accent px-6 py-3 font-semibold text-white">
+              Book a demo
+            </Link>
+          </div>
+        ) : (
         <div className="mx-auto flex max-w-3xl flex-col gap-3">
+          {messagesLeft !== null && (
+            <p className="self-center rounded-full bg-accent-soft px-3 py-1 text-xs font-semibold text-accent">
+              Free trial · {messagesLeft} {messagesLeft === 1 ? "answer" : "answers"} left
+            </p>
+          )}
           <div className="flex flex-wrap gap-2">
             {SUGGESTIONS.map((suggestion) => (
               <button
@@ -205,6 +230,7 @@ export default function ChatScreen({ slug }: { slug: string }) {
           </form>
           <p className="text-center text-xs text-muted">Answers come only from {shopName}&apos;s documents.</p>
         </div>
+        )}
       </footer>
     </div>
   );

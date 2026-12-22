@@ -13,12 +13,29 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 export type ChatAnswer = {
   answer: string;
   sources: string[];
+  messages_left: number | null; // null = paying shop, no limit
 };
 
 export type Business = {
   slug: string;
   name: string;
+  plan: "trial" | "active";
+  messages_left: number | null;
 };
+
+/** Thrown when a free trial has no answers left (the backend says 402). */
+export class TrialOverError extends Error {
+  constructor() {
+    super("This Pearl's free trial is finished.");
+    this.name = "TrialOverError";
+  }
+}
+
+/** Read the backend's friendly "detail" message, if it sent one. */
+async function detailOf(response: Response, fallback: string): Promise<string> {
+  const body = await response.json().catch(() => null);
+  return typeof body?.detail === "string" ? body.detail : fallback;
+}
 
 /** Public info about a shop (its name), or null if no shop has this slug. */
 export async function getBusiness(slug: string): Promise<Business | null> {
@@ -38,6 +55,7 @@ export async function askPearl(slug: string, question: string): Promise<ChatAnsw
 
   // LEARN: fetch() does NOT throw on 4xx/5xx errors, so we check ourselves.
   if (!response.ok) {
+    if (response.status === 402) throw new TrialOverError();
     if (response.status === 503) {
       throw new Error("Pearl is busy right now. Please try again in a moment.");
     }
@@ -75,6 +93,7 @@ async function adminError(response: Response): Promise<Error> {
   if (response.status === 401) return new Error("Wrong admin key.");
   if (response.status === 404) return new Error("This shop doesn't exist.");
   if (response.status === 413) return new Error("This file is too big. The maximum is 10 MB.");
+  if (response.status === 402) return new Error("Your free trial uploads are finished. Book a demo to continue.");
   if (response.status === 503) {
     // Two different 503s: uploads switched off, or the AI is busy. The backend's
     // "detail" message tells us which one, so we show it to the owner.
@@ -111,3 +130,62 @@ export async function uploadDocument(slug: string, adminKey: string, file: File)
   if (!response.ok) throw await adminError(response);
   return response.json();
 }
+
+// ---------------------------------------------------------------------------
+// Self-service: sign up for a free trial, and book a demo.
+// ---------------------------------------------------------------------------
+
+export type SignUpResult = {
+  slug: string;
+  name: string;
+  admin_key: string; // shown ONCE: the backend only keeps its hash
+};
+
+export async function signUp(name: string, slug: string, email: string): Promise<SignUpResult> {
+  const response = await fetch(`${API_URL}/signup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, slug, email }),
+  });
+  if (!response.ok) {
+    if (response.status === 422) {
+      throw new Error("Please check the form: the link can only use a-z, 0-9 and dashes, and the email must be valid.");
+    }
+    throw new Error(await detailOf(response, "Could not create your Pearl. Please try again."));
+  }
+  return response.json();
+}
+
+export type DemoForm = {
+  name: string;
+  email: string;
+  phone?: string;
+  business_slug?: string;
+  message?: string;
+};
+
+export async function bookDemo(form: DemoForm): Promise<void> {
+  const response = await fetch(`${API_URL}/demo-requests`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(form),
+  });
+  if (!response.ok) {
+    if (response.status === 422) throw new Error("Please add your name and a valid email.");
+    throw new Error(await detailOf(response, "Could not send the form. Please try again."));
+  }
+}
+
+/** Turn a shop name into a safe web-address part: "Nasi Lemak Corner!" -> "nasi-lemak-corner" */
+export function toSlug(name: string): string {
+  return name
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/g, "");
+}
+
+/** Where the owner's key is kept in this browser tab (see the admin page for why sessionStorage). */
+export const keyStorageName = (slug: string) => `pearl-admin-key:${slug}`;

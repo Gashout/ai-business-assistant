@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 
-// /admin on its own goes to the demo shop's admin page.
+// /admin on its own: owners log in first, then go to THEIR shop's dashboard.
 export default function AdminIndex() {
-  redirect("/admin/sunrise-bakery");
+  redirect("/login");
 }
