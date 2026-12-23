@@ -24,14 +24,18 @@ class RateLimiter:
         self.hits: dict[str, deque[float]] = defaultdict(deque)
 
     def check(self, key: str) -> None:
-        """Raise 429 "Too Many Requests" if `key` already used all its tries in this window."""
+        """Count one try. Raise 429 "Too Many Requests" if `key` already used all its tries in this window."""
+        self.refuse_if_full(key)
+        self.hits[key].append(time.monotonic())
+
+    def refuse_if_full(self, key: str) -> None:
+        """Raise 429 if `key` has no tries left, but don't count this as a try."""
         now = time.monotonic()
         recent = self.hits[key]
         while recent and recent[0] <= now - self.window_seconds:
             recent.popleft()  # forget hits older than the window
         if len(recent) >= self.limit:
             raise HTTPException(status_code=429, detail="Too many tries. Please wait a while and try again.")
-        recent.append(now)
 
     def reset(self) -> None:
         """Forget everything (used by tests)."""
@@ -47,4 +51,5 @@ def client_ip(request: Request) -> str:
 signup_limiter = RateLimiter(limit=3, window_seconds=60 * 60)  # 3 new shops per hour per IP
 demo_limiter = RateLimiter(limit=5, window_seconds=60 * 60)    # 5 demo requests per hour per IP
 order_limiter = RateLimiter(limit=10, window_seconds=60 * 60)  # 10 orders per hour per IP and shop
+wrong_code_limiter = RateLimiter(limit=20, window_seconds=60 * 60)  # 20 WRONG tracking codes per hour per IP
 menu_read_limiter = RateLimiter(limit=5, window_seconds=60 * 60)  # 5 AI menu reads per hour per shop

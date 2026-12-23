@@ -28,6 +28,7 @@ OWNER_MOVES = {
     "done": ["ready"],
     "cancelled": ["accepted", "preparing", "ready"],  # for example, the shop ran out of food
 }
+CUSTOMER_CAN_CANCEL = ["waiting", "accepted"]  # after this, the shop is already cooking
 
 
 class OrderError(Exception):

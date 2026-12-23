@@ -608,6 +608,20 @@ def list_orders(business_id: int, order_id: int | None = None) -> list[dict]:
     return orders
 
 
+def find_order(code: str) -> dict | None:
+    """
+    Which order (and which shop) has this tracking code? None if nobody has it.
+    This is the only order query without a business_id: the customer has only the code.
+    """
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT o.id, o.business_id, b.slug, b.name FROM orders o "
+            "JOIN businesses b ON b.id = o.business_id WHERE o.code = %s",
+            (code,),
+        ).fetchone()
+    return dict(zip(("id", "business_id", "shop_slug", "shop_name"), row)) if row else None
+
+
 def move_order(business_id: int, order_id: int, new_status: str, allowed_from: list[str], reason: str = "") -> bool:
     """
     Change the status, only if the order is in one of the `allowed_from` statuses. False if not.

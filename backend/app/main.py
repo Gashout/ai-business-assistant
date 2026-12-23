@@ -26,6 +26,7 @@ from app.database import (
     count_waiting_orders,
     create_business,
     delete_menu_item,
+    find_order,
     get_business,
     get_documents_text,
     get_hours,
@@ -48,6 +49,7 @@ from app.database import (
 from app.hours import closing_time, is_open, malaysia_now
 from app.menu import MAX_PRICE_SEN, MenuReadError, extract_menu
 from app.orders import (
+    CUSTOMER_CAN_CANCEL,
     MAX_LINES,
     MAX_QUANTITY,
     MAX_WAITING_PER_PHONE,
@@ -57,7 +59,7 @@ from app.orders import (
     order_total,
     price_lines,
 )
-from app.rate_limit import client_ip, demo_limiter, menu_read_limiter, order_limiter, signup_limiter
+from app.rate_limit import client_ip, demo_limiter, menu_read_limiter, order_limiter, signup_limiter, wrong_code_limiter
 from app.embeddings import embed_documents, embed_query
 from app.pdf_reader import InvalidPDFError, extract_text_from_pdf
 from app.security import hash_key, new_business_key, require_admin, require_business_admin
@@ -424,6 +426,53 @@ def change_order(order_id: int, move: OrderMove, business: dict = Depends(requir
     if not moved:
         raise HTTPException(status_code=409, detail=f"You can't do this: the order is now {found[0]['status']}.")
     return found[0]
+
+
+# ---------------------------------------------------------------------------
+# Tracking page: the customer has no login, only the order code.
+# ---------------------------------------------------------------------------
+
+# What anyone with the code may see. NEVER the name, the phone number or the note.
+TRACKING_FIELDS = ("code", "status", "status_reason", "pickup_at", "total_sen", "expires_at", "items")
+
+
+def find_order_or_404(code: str, request: Request) -> dict:
+    """
+    LEARN: we count only WRONG codes. A bot that tries many codes gets blocked,
+    but a real customer can refresh the page as often as they want.
+    """
+    ip = client_ip(request)
+    wrong_code_limiter.refuse_if_full(ip)
+    order = find_order(code.strip().upper())
+    if order is None:
+        wrong_code_limiter.check(ip)
+        raise HTTPException(status_code=404, detail="Order not found.")
+    return order
+
+
+def tracking_info(found: dict) -> dict:
+    [order] = list_orders(found["business_id"], found["id"])
+    return {
+        "shop_name": found["shop_name"],
+        "shop_slug": found["shop_slug"],
+        "can_cancel": order["status"] in CUSTOMER_CAN_CANCEL,
+        **{field: order[field] for field in TRACKING_FIELDS},
+    }
+
+
+@app.get("/orders/{code}")
+def track_order(code: str, request: Request) -> dict:
+    """PUBLIC: the customer follows their order."""
+    return tracking_info(find_order_or_404(code, request))
+
+
+@app.post("/orders/{code}/cancel")
+def cancel_order(code: str, request: Request) -> dict:
+    """PUBLIC: the customer cancels, but only before the shop starts cooking."""
+    found = find_order_or_404(code, request)
+    if not move_order(found["business_id"], found["id"], "cancelled", CUSTOMER_CAN_CANCEL):
+        raise HTTPException(status_code=409, detail="This order can't be cancelled anymore. Please contact the shop.")
+    return tracking_info(found)
 
 
 # ---------------------------------------------------------------------------

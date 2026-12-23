@@ -244,3 +244,38 @@ export const deleteMenuItem = (slug: string, key: string, id: number) =>
   ownerRequest<void>(slug, key, `/menu/${id}`, "DELETE");
 export const publishMenu = (slug: string, key: string) =>
   ownerRequest<{ published: number }>(slug, key, "/menu/publish", "POST");
+
+// ---------------------------------------------------------------------------
+// Tracking page (customer). The order code is the only "key" they have.
+// ---------------------------------------------------------------------------
+
+export type OrderStatus =
+  | "waiting" | "accepted" | "preparing" | "ready" | "done"
+  | "rejected" | "expired" | "cancelled";
+
+export type TrackedOrder = {
+  code: string;
+  status: OrderStatus;
+  status_reason: string; // the shop's reason, if it rejected or cancelled
+  shop_name: string;
+  shop_slug: string;
+  can_cancel: boolean; // the SERVER decides this, not the page
+  pickup_at: string;
+  expires_at: string;
+  total_sen: number;
+  items: { name: string; price_sen: number; quantity: number }[];
+};
+
+/** One order, or null if nobody has this code. */
+export async function trackOrder(code: string): Promise<TrackedOrder | null> {
+  const response = await fetch(`${API_URL}/orders/${encodeURIComponent(code)}`);
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(await detailOf(response, "Could not load your order. Please try again."));
+  return response.json();
+}
+
+export async function cancelOrder(code: string): Promise<TrackedOrder> {
+  const response = await fetch(`${API_URL}/orders/${encodeURIComponent(code)}/cancel`, { method: "POST" });
+  if (!response.ok) throw new Error(await detailOf(response, "Could not cancel your order. Please try again."));
+  return response.json();
+}
