@@ -180,10 +180,10 @@ export default function AdminScreen({ slug }: { slug: string }) {
           <h1 className="font-display text-4xl font-semibold tracking-tight sm:text-5xl">
             {business === null
               ? "Shop not found"
-              : `${business?.name ?? "…"} documents`}
+              : (business?.name ?? "…")}
           </h1>
           <p className="mt-2 text-[17px] text-muted">
-            Pearl only answers from what you upload here. Keep these up to date.
+            Your Pearl only uses what you add here: documents for answers, the menu for orders.
           </p>
         </div>
 
