@@ -12,10 +12,23 @@ from zoneinfo import ZoneInfo
 MALAYSIA = ZoneInfo("Asia/Kuala_Lumpur")
 
 
+def malaysia_now() -> datetime:
+    return datetime.now(MALAYSIA)
+
+
 def is_open(
     hours: dict[int, tuple[time, time]], closed_days: set[date], now: datetime, stop_before_minutes: int = 0
 ) -> bool:
+    """Is the shop open at this moment? The inputs are explained in closing_time()."""
+    return closing_time(hours, closed_days, now, stop_before_minutes) is not None
+
+
+def closing_time(
+    hours: dict[int, tuple[time, time]], closed_days: set[date], now: datetime, stop_before_minutes: int = 0
+) -> datetime | None:
     """
+    When does the shop close (or stop taking orders)? None = it is closed now.
+
     hours:       {weekday: (opens_at, closes_at)}. Monday = 0. A day that is not here = closed.
                  Closing earlier than opening (6pm to 2am) = it closes the NEXT day.
                  The same time twice = open 24 hours.
@@ -38,5 +51,5 @@ def is_open(
         if closes_at != opens_at:  # a 24-hour shop has no "last order" time
             end -= timedelta(minutes=stop_before_minutes)
         if start <= now < end:
-            return True
-    return False  # not sure = closed ("fail closed")
+            return end
+    return None  # not sure = closed ("fail closed")

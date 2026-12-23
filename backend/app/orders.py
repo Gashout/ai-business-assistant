@@ -7,8 +7,17 @@ LEARN (basic English):
     If someone sends a fake price, we never even look at it.
 """
 
+import re
+import secrets
+
 MAX_QUANTITY = 50  # of one item
 MAX_LINES = 20     # different items in one order
+
+
+MAX_WAITING_PER_PHONE = 3
+
+# No 0/O or 1/I/L/U: people read these codes out loud and type them by hand.
+CODE_LETTERS = "23456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
 class OrderError(Exception):
@@ -53,3 +62,29 @@ def price_lines(menu: list[dict], wanted: list[dict]) -> list[dict]:
 def order_total(lines: list[dict]) -> int:
     """The total in SEN: price x quantity for each line, added together. Always exact."""
     return sum(line["price_sen"] * line["quantity"] for line in lines)
+
+
+def new_order_code() -> str:
+    """
+    A tracking code like PRL-4K7Q-9XWM.
+    LEARN: `secrets` (not `random`) makes codes nobody can predict. 8 characters give
+    more than 600 billion codes, so a bot can't find real orders by trying.
+    """
+    code = "".join(secrets.choice(CODE_LETTERS) for _ in range(8))
+    return f"PRL-{code[:4]}-{code[4:]}"
+
+
+def clean_phone(text: str) -> str:
+    """
+    Save every number in ONE format: "012-345 6789" -> "+60123456789".
+    Without this, one person could pass the "3 waiting orders per phone" limit
+    just by writing the same number in a different way.
+    """
+    phone = re.sub(r"[\s().-]", "", text)
+    if re.fullmatch(r"0[0-9]{8,10}", phone):
+        phone = "+60" + phone[1:]
+    elif re.fullmatch(r"60[0-9]{8,10}", phone):
+        phone = "+" + phone
+    if not re.fullmatch(r"\+[1-9][0-9]{7,14}", phone):
+        raise OrderError("Please check your phone number.")
+    return phone

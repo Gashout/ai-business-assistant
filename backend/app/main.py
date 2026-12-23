@@ -7,10 +7,12 @@ to /health, run this function and return its result as JSON.
 """
 
 from contextlib import asynccontextmanager
+from datetime import timedelta
+from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from app.answer import answer_question
 from app.chunking import chunk_text
@@ -20,10 +22,13 @@ import psycopg
 from app.database import (
     activate_business,
     add_menu_item,
+    count_waiting_orders,
     create_business,
     delete_menu_item,
     get_business,
     get_documents_text,
+    get_hours,
+    get_order_by_request,
     init_db,
     list_demo_requests,
     list_documents,
@@ -32,12 +37,23 @@ from app.database import (
     replace_draft_menu,
     save_demo_request,
     save_document,
+    save_order,
     search_chunks,
     update_menu_item,
     use_trial,
 )
+from app.hours import closing_time, is_open, malaysia_now
 from app.menu import MAX_PRICE_SEN, MenuReadError, extract_menu
-from app.rate_limit import client_ip, demo_limiter, menu_read_limiter, signup_limiter
+from app.orders import (
+    MAX_LINES,
+    MAX_QUANTITY,
+    MAX_WAITING_PER_PHONE,
+    OrderError,
+    clean_phone,
+    order_total,
+    price_lines,
+)
+from app.rate_limit import client_ip, demo_limiter, menu_read_limiter, order_limiter, signup_limiter
 from app.embeddings import embed_documents, embed_query
 from app.pdf_reader import InvalidPDFError, extract_text_from_pdf
 from app.security import hash_key, new_business_key, require_admin, require_business_admin
@@ -302,6 +318,80 @@ def remove_item(item_id: int, business: dict = Depends(require_business_admin)) 
 def publish(business: dict = Depends(require_business_admin)) -> dict:
     """The owner checked the drafts: make them live for customers."""
     return {"published": publish_menu(business["id"])}
+
+
+# ---------------------------------------------------------------------------
+# Orders: ONE door. The order form and the chat both send orders here.
+# ---------------------------------------------------------------------------
+
+class OrderLineIn(BaseModel):
+    """Only WHAT and HOW MANY. There is no price here: if someone sends one, it's ignored."""
+
+    menu_item_id: int
+    quantity: int = Field(ge=1, le=MAX_QUANTITY)
+
+
+class OrderIn(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)  # "   " is not a name
+
+    request_id: UUID  # the browser makes it once per order, so a double click = the same order
+    items: list[OrderLineIn] = Field(min_length=1, max_length=MAX_LINES)
+    customer_name: str = Field(min_length=1, max_length=80)
+    customer_phone: str = Field(max_length=30)
+    note: str = Field(default="", max_length=200)
+    pickup_at: AwareDatetime  # must say its timezone
+    expected_total_sen: int  # the total the customer SAW. Only used to compare.
+
+
+@app.post("/businesses/{slug}/orders", status_code=201)
+def place_order(slug: str, new: OrderIn, request: Request) -> dict:
+    """PUBLIC: a customer places an order. The server checks everything again."""
+    business = get_business(slug)
+    if business is None:
+        raise HTTPException(status_code=404, detail="Business not found.")
+
+    # 1. A double click? Give back the order we already have.
+    order = get_order_by_request(business["id"], new.request_id)
+    if order is None:
+        # 2. Is the shop taking orders now?
+        shop, now = get_hours(business["id"]), malaysia_now()
+        if shop["orders_paused"]:
+            raise HTTPException(status_code=409, detail="Sorry, this shop is not taking orders right now.")
+        if not is_open(shop["hours"], shop["closed_days"], now, shop["last_order_minutes"]):
+            raise HTTPException(status_code=409, detail="Sorry, we're closed for orders now.")
+
+        # 3. Pickup: from now until closing. (10 minutes of grace for slow typing.)
+        closes_at = closing_time(shop["hours"], shop["closed_days"], now)
+        if not now - timedelta(minutes=10) <= new.pickup_at <= closes_at:
+            raise HTTPException(status_code=422, detail="Please choose a pickup time today, before we close.")
+
+        # 4. OUR prices, from the public menu.
+        try:
+            phone = clean_phone(new.customer_phone)
+            lines = price_lines(
+                list_menu(business["id"], public_only=True), [line.model_dump() for line in new.items]
+            )
+        except OrderError as error:
+            raise HTTPException(status_code=422, detail=str(error))
+
+        # 5. Did the price change while the customer was choosing? Never charge a surprise.
+        total = order_total(lines)
+        if total != new.expected_total_sen:
+            new_total = f"RM {total // 100}.{total % 100:02d}"
+            raise HTTPException(
+                status_code=409, detail=f"The price has changed. The new total is {new_total}. Please check and confirm again."
+            )
+
+        # 6. Stop spam.
+        if count_waiting_orders(business["id"], phone) >= MAX_WAITING_PER_PHONE:
+            raise HTTPException(status_code=429, detail="You already have orders waiting. Please wait for the shop to answer.")
+        order_limiter.check(f"{slug}:{client_ip(request)}")
+
+        # 7. Save.
+        order = save_order(
+            business["id"], lines, new.customer_name, phone, new.pickup_at, new.note, new.request_id
+        )
+    return {"code": order["code"], "status": order["status"], "total_sen": order["total_sen"]}
 
 
 # ---------------------------------------------------------------------------

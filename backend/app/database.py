@@ -22,13 +22,14 @@ So to know a chunk's business, we JOIN chunks -> documents.
 """
 
 from datetime import date, datetime, time
+from uuid import UUID
 
 import psycopg
 from pgvector.psycopg import register_vector
 
 from app.config import settings
 from app.embeddings import EMBEDDING_SIZE
-from app.orders import MAX_QUANTITY, order_total
+from app.orders import MAX_QUANTITY, new_order_code, order_total
 
 
 def get_connection() -> psycopg.Connection:
@@ -131,6 +132,15 @@ def init_db() -> None:
                 updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
             )
             """
+        )
+        for column in (
+            "code TEXT UNIQUE",           # the customer's tracking code
+            "request_id UUID",            # made by the browser, once per order (stops double clicks)
+            "expires_at TIMESTAMPTZ",     # a waiting order dies after this
+        ):
+            connection.execute(f"ALTER TABLE orders ADD COLUMN IF NOT EXISTS {column}")
+        connection.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS orders_one_per_request ON orders (business_id, request_id)"
         )
         # LEARN: name and price_sen are a COPY, like a paper receipt. The menu can change
         # tomorrow, but this order must not. If the owner deletes the menu item,
@@ -497,29 +507,65 @@ def publish_menu(business_id: int) -> int:
 # Orders (always for ONE business)
 # ---------------------------------------------------------------------------
 
+ORDER_MINUTES = 15  # the owner has 15 minutes to answer
+
+
+def get_order_by_request(business_id: int, request_id: UUID) -> dict | None:
+    """The order this request already made, or None."""
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT id, code, status, total_sen FROM orders WHERE business_id = %s AND request_id = %s",
+            (business_id, request_id),
+        ).fetchone()
+    return dict(zip(("id", "code", "status", "total_sen"), row)) if row else None
+
+
+def count_waiting_orders(business_id: int, customer_phone: str) -> int:
+    with get_connection() as connection:
+        return connection.execute(
+            "SELECT COUNT(*) FROM orders WHERE business_id = %s AND customer_phone = %s "
+            "AND status = 'waiting' AND expires_at > now()",
+            (business_id, customer_phone),
+        ).fetchone()[0]
+
+
 def save_order(
-    business_id: int, lines: list[dict], customer_name: str, customer_phone: str, pickup_at: datetime, note: str = ""
+    business_id: int,
+    lines: list[dict],
+    customer_name: str,
+    customer_phone: str,
+    pickup_at: datetime,
+    note: str = "",
+    request_id: UUID | None = None,
 ) -> dict:
     """
     Save one order and its items. `lines` must come from price_lines() in app/orders.py,
     so the names and prices are OURS. The total is calculated here, never received.
+    LEARN: a double click sends the same request_id twice. The UNIQUE index lets only the
+    first one in (ON CONFLICT DO NOTHING), and the second one gets the first order back.
     """
     total_sen = order_total(lines)
     with get_connection() as connection:
         # All or nothing: if one item fails, the order is cancelled too (like save_document).
         with connection.transaction():
-            order_id, status = connection.execute(
-                "INSERT INTO orders (business_id, customer_name, customer_phone, pickup_at, note, total_sen) "
-                "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id, status",
-                (business_id, customer_name, customer_phone, pickup_at, note, total_sen),
+            row = connection.execute(
+                "INSERT INTO orders (business_id, customer_name, customer_phone, pickup_at, note, total_sen, "
+                "code, request_id, expires_at) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now() + make_interval(mins => %s)) "
+                "ON CONFLICT (business_id, request_id) DO NOTHING RETURNING id, code, status",
+                (business_id, customer_name, customer_phone, pickup_at, note, total_sen,
+                 new_order_code(), request_id, ORDER_MINUTES),
             ).fetchone()
+            if row is None:
+                return get_order_by_request(business_id, request_id)
+            order_id, code, status = row
             for line in lines:
                 connection.execute(
                     "INSERT INTO order_items (order_id, menu_item_id, name, price_sen, quantity) "
                     "VALUES (%s, %s, %s, %s, %s)",
                     (order_id, line["menu_item_id"], line["name"], line["price_sen"], line["quantity"]),
                 )
-    return {"id": order_id, "status": status, "total_sen": total_sen}
+    return {"id": order_id, "code": code, "status": status, "total_sen": total_sen}
 
 
 # ---------------------------------------------------------------------------

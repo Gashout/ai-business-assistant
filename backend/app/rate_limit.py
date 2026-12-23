@@ -46,4 +46,5 @@ def client_ip(request: Request) -> str:
 
 signup_limiter = RateLimiter(limit=3, window_seconds=60 * 60)  # 3 new shops per hour per IP
 demo_limiter = RateLimiter(limit=5, window_seconds=60 * 60)    # 5 demo requests per hour per IP
+order_limiter = RateLimiter(limit=10, window_seconds=60 * 60)  # 10 orders per hour per IP and shop
 menu_read_limiter = RateLimiter(limit=5, window_seconds=60 * 60)  # 5 AI menu reads per hour per shop
