@@ -6,23 +6,28 @@ LEARN (basic English):
     it has its own documents, and its chat must only ever see ITS OWN chunks.
     This idea is called "multi-tenancy" (many tenants, one system).
 
-Four tables:
+Our tables:
     businesses: one row per shop          (id, slug, name, admin_key_hash, plan, usage counters...)
     documents:  one row per uploaded PDF  (id, business_id, filename, created_at)
     chunks:     one row per chunk         (id, document_id, chunk_index, content, embedding)
 
     menu_items: what each shop sells, with prices in SEN (RM 4.50 = 450)
+    orders:      one row per customer order (total in SEN, status, name + phone)
+    order_items: what is inside each order, with a COPY of the name and price
     demo_requests: people who filled the "Book a demo" form (your future customers!)
 
 A chunk belongs to a document, and a document belongs to a business.
 So to know a chunk's business, we JOIN chunks -> documents.
 """
 
+from datetime import datetime
+
 import psycopg
 from pgvector.psycopg import register_vector
 
 from app.config import settings
 from app.embeddings import EMBEDDING_SIZE
+from app.orders import MAX_QUANTITY, order_total
 
 
 def get_connection() -> psycopg.Connection:
@@ -102,6 +107,40 @@ def init_db() -> None:
                 available    BOOLEAN NOT NULL DEFAULT TRUE,
                 published    BOOLEAN NOT NULL DEFAULT FALSE,
                 created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+            """
+        )
+        # Personal data: only a name and a phone number (Malaysia's PDPA law).
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS orders (
+                id              SERIAL PRIMARY KEY,
+                business_id     INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+                status          TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN (
+                                    'waiting', 'accepted', 'preparing', 'ready', 'done',
+                                    'rejected', 'expired', 'cancelled')),
+                customer_name   TEXT NOT NULL,
+                customer_phone  TEXT NOT NULL,
+                note            TEXT NOT NULL DEFAULT '',
+                pickup_at       TIMESTAMPTZ NOT NULL,
+                total_sen       INTEGER NOT NULL CHECK (total_sen > 0),
+                created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+                updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+            """
+        )
+        # LEARN: name and price_sen are a COPY, like a paper receipt. The menu can change
+        # tomorrow, but this order must not. If the owner deletes the menu item,
+        # menu_item_id becomes empty (SET NULL) and the copy stays.
+        connection.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS order_items (
+                id            SERIAL PRIMARY KEY,
+                order_id      INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+                menu_item_id  INTEGER REFERENCES menu_items(id) ON DELETE SET NULL,
+                name          TEXT NOT NULL,
+                price_sen     INTEGER NOT NULL CHECK (price_sen > 0),
+                quantity      INTEGER NOT NULL CHECK (quantity BETWEEN 1 AND {MAX_QUANTITY})
             )
             """
         )
@@ -429,6 +468,35 @@ def publish_menu(business_id: int) -> int:
     return len(rows)
 
 
+# ---------------------------------------------------------------------------
+# Orders (always for ONE business)
+# ---------------------------------------------------------------------------
+
+def save_order(
+    business_id: int, lines: list[dict], customer_name: str, customer_phone: str, pickup_at: datetime, note: str = ""
+) -> dict:
+    """
+    Save one order and its items. `lines` must come from price_lines() in app/orders.py,
+    so the names and prices are OURS. The total is calculated here, never received.
+    """
+    total_sen = order_total(lines)
+    with get_connection() as connection:
+        # All or nothing: if one item fails, the order is cancelled too (like save_document).
+        with connection.transaction():
+            order_id, status = connection.execute(
+                "INSERT INTO orders (business_id, customer_name, customer_phone, pickup_at, note, total_sen) "
+                "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id, status",
+                (business_id, customer_name, customer_phone, pickup_at, note, total_sen),
+            ).fetchone()
+            for line in lines:
+                connection.execute(
+                    "INSERT INTO order_items (order_id, menu_item_id, name, price_sen, quantity) "
+                    "VALUES (%s, %s, %s, %s, %s)",
+                    (order_id, line["menu_item_id"], line["name"], line["price_sen"], line["quantity"]),
+                )
+    return {"id": order_id, "status": status, "total_sen": total_sen}
+
+
 def count_chunks(business_id: int | None = None) -> int:
     """Chunks of one business, or of everyone if business_id is None."""
     with get_connection() as connection:
@@ -443,4 +511,6 @@ def count_chunks(business_id: int | None = None) -> int:
 def clear_all() -> None:
     """Delete everything. Used by tests and the reset script."""
     with get_connection() as connection:
-        connection.execute("TRUNCATE chunks, documents, menu_items, businesses, demo_requests RESTART IDENTITY")
+        connection.execute(
+            "TRUNCATE order_items, orders, chunks, documents, menu_items, businesses, demo_requests RESTART IDENTITY"
+        )
