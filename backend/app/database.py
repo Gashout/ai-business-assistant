@@ -14,13 +14,14 @@ Our tables:
     menu_items: what each shop sells, with prices in SEN (RM 4.50 = 450)
     orders:      one row per customer order (total in SEN, status, name + phone)
     order_items: what is inside each order, with a COPY of the name and price
+    opening_hours, closed_days: when each shop is open
     demo_requests: people who filled the "Book a demo" form (your future customers!)
 
 A chunk belongs to a document, and a document belongs to a business.
 So to know a chunk's business, we JOIN chunks -> documents.
 """
 
-from datetime import datetime
+from datetime import date, datetime, time
 
 import psycopg
 from pgvector.psycopg import register_vector
@@ -61,6 +62,8 @@ def init_db() -> None:
             "messages_used INTEGER NOT NULL DEFAULT 0",
             "uploads_used INTEGER NOT NULL DEFAULT 0",
             "contact_email TEXT",
+            "last_order_minutes INTEGER NOT NULL DEFAULT 30",  # last order = 30 min before closing
+            "orders_paused BOOLEAN NOT NULL DEFAULT FALSE",    # the owner's Pause button
         ):
             connection.execute(f"ALTER TABLE businesses ADD COLUMN IF NOT EXISTS {column}")
         connection.execute(
@@ -141,6 +144,28 @@ def init_db() -> None:
                 name          TEXT NOT NULL,
                 price_sen     INTEGER NOT NULL CHECK (price_sen > 0),
                 quantity      INTEGER NOT NULL CHECK (quantity BETWEEN 1 AND {MAX_QUANTITY})
+            )
+            """
+        )
+        # PRIMARY KEY (business_id, weekday) = one row per shop per day, never two.
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS opening_hours (
+                business_id  INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+                weekday      INTEGER NOT NULL CHECK (weekday BETWEEN 0 AND 6),
+                opens_at     TIME NOT NULL,
+                closes_at    TIME NOT NULL,
+                PRIMARY KEY (business_id, weekday)
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS closed_days (
+                business_id  INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+                day          DATE NOT NULL,
+                reason       TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (business_id, day)
             )
             """
         )
@@ -497,6 +522,52 @@ def save_order(
     return {"id": order_id, "status": status, "total_sen": total_sen}
 
 
+# ---------------------------------------------------------------------------
+# Opening hours (always for ONE business). The open/closed rule is in app/hours.py.
+# ---------------------------------------------------------------------------
+
+def set_opening_hours(business_id: int, hours: dict[int, tuple[time, time]]) -> None:
+    """Replace the whole week. A day that is not in `hours` = closed."""
+    with get_connection() as connection:
+        with connection.transaction():
+            connection.execute("DELETE FROM opening_hours WHERE business_id = %s", (business_id,))
+            for weekday, (opens_at, closes_at) in hours.items():
+                connection.execute(
+                    "INSERT INTO opening_hours (business_id, weekday, opens_at, closes_at) VALUES (%s, %s, %s, %s)",
+                    (business_id, weekday, opens_at, closes_at),
+                )
+
+
+def set_closed_day(business_id: int, day: date, reason: str = "") -> None:
+    """Add a special closed day. The same day again just updates the reason."""
+    with get_connection() as connection:
+        connection.execute(
+            "INSERT INTO closed_days (business_id, day, reason) VALUES (%s, %s, %s) "
+            "ON CONFLICT (business_id, day) DO UPDATE SET reason = EXCLUDED.reason",
+            (business_id, day, reason),
+        )
+
+
+def get_hours(business_id: int) -> dict:
+    """Everything we need to know if this shop takes orders now."""
+    with get_connection() as connection:
+        last_order_minutes, orders_paused = connection.execute(
+            "SELECT last_order_minutes, orders_paused FROM businesses WHERE id = %s", (business_id,)
+        ).fetchone()
+        hours = connection.execute(
+            "SELECT weekday, opens_at, closes_at FROM opening_hours WHERE business_id = %s", (business_id,)
+        ).fetchall()
+        closed_days = connection.execute(
+            "SELECT day FROM closed_days WHERE business_id = %s", (business_id,)
+        ).fetchall()
+    return {
+        "hours": {weekday: (opens_at, closes_at) for weekday, opens_at, closes_at in hours},
+        "closed_days": {day for (day,) in closed_days},
+        "last_order_minutes": last_order_minutes,
+        "orders_paused": orders_paused,
+    }
+
+
 def count_chunks(business_id: int | None = None) -> int:
     """Chunks of one business, or of everyone if business_id is None."""
     with get_connection() as connection:
@@ -512,5 +583,6 @@ def clear_all() -> None:
     """Delete everything. Used by tests and the reset script."""
     with get_connection() as connection:
         connection.execute(
-            "TRUNCATE order_items, orders, chunks, documents, menu_items, businesses, demo_requests RESTART IDENTITY"
+            "TRUNCATE order_items, orders, opening_hours, closed_days, chunks, documents, menu_items, "
+            "businesses, demo_requests RESTART IDENTITY"
         )
