@@ -10,10 +10,13 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import HoursPanel from "@/components/HoursPanel";
 import MenuEditor from "@/components/MenuEditor";
 import Orb from "@/components/Orb";
 import OrdersPanel from "@/components/OrdersPanel";
+import ShopStatus from "@/components/ShopStatus";
 import { useOrders } from "@/components/useOrders";
+import { useSettings } from "@/components/useSettings";
 import {
   Business,
   DocumentInfo,
@@ -29,9 +32,9 @@ import {
 // Either way, any script running on our page could read it, so we never load
 // scripts we don't trust on the admin page.
 
-type Tab = "orders" | "menu" | "documents";
+type Tab = "orders" | "menu" | "hours" | "documents";
 
-const TAB_LABELS: Record<Tab, string> = { orders: "🛒 Orders", menu: "🍽️ Menu", documents: "📄 Documents" };
+const TAB_LABELS: Record<Tab, string> = { orders: "🛒 Orders", menu: "🍽️ Menu", hours: "🕐 Hours", documents: "📄 Documents" };
 
 type UploadStatus =
   | { state: "idle" }
@@ -53,6 +56,7 @@ export default function AdminScreen({ slug }: { slug: string }) {
   const [dragging, setDragging] = useState(false);
   const [tab, setTab] = useState<Tab>("orders");
   const orders = useOrders(slug, adminKey);
+  const { settings, setSettings } = useSettings(slug, adminKey);
   // The site's address (https://...) only exists in the browser, not on the server.
   // useSyncExternalStore reads it safely: "" on the server, the real one in the browser.
   const origin = useSyncExternalStore(
@@ -131,7 +135,7 @@ export default function AdminScreen({ slug }: { slug: string }) {
     } catch (err) {
       const message = err instanceof Error ? err.message : "Upload failed.";
       setUpload({ state: "error", filename: file.name, message });
-      if (message === "Wrong admin key.") lock();
+      if (message === "Wrong owner key.") lock();
     }
   }
 
@@ -255,7 +259,7 @@ export default function AdminScreen({ slug }: { slug: string }) {
             className="flex max-w-xl flex-col gap-3 rounded-3xl border border-line bg-white p-6"
           >
             <label htmlFor="key" className="text-sm font-semibold">
-              Admin key
+              Owner key
             </label>
             <div className="flex flex-wrap gap-3">
               <input
@@ -288,16 +292,16 @@ export default function AdminScreen({ slug }: { slug: string }) {
             <div
               role="tablist"
               aria-label="Dashboard sections"
-              className="flex gap-2 border-b border-line"
+              className="flex border-b border-line sm:gap-2"
             >
-              {(["orders", "menu", "documents"] as const).map((name) => (
+              {(["orders", "menu", "hours", "documents"] as const).map((name) => (
                 <button
                   key={name}
                   type="button"
                   role="tab"
                   aria-selected={tab === name}
                   onClick={() => setTab(name)}
-                  className={`-mb-px min-h-11 border-b-2 px-3 font-semibold sm:px-4 ${
+                  className={`-mb-px min-h-11 border-b-2 px-2 font-semibold sm:px-4 ${
                     tab === name
                       ? "border-accent text-accent"
                       : "border-transparent text-muted hover:text-ink"
@@ -313,7 +317,23 @@ export default function AdminScreen({ slug }: { slug: string }) {
                 </button>
               ))}
             </div>
+            {/* Hidden, not removed: changes that are not saved yet stay here when the owner looks at another tab. */}
+            {settings && (
+              <div hidden={tab !== "hours"}>
+                <HoursPanel slug={slug} adminKey={adminKey} settings={settings} onSaved={setSettings} />
+              </div>
+            )}
             {tab === "orders" ? (
+              <>
+              {settings && (
+                <ShopStatus
+                  slug={slug}
+                  adminKey={adminKey}
+                  settings={settings}
+                  onSaved={setSettings}
+                  onOpenHours={() => setTab("hours")}
+                />
+              )}
               <OrdersPanel
                 slug={slug}
                 adminKey={adminKey}
@@ -323,6 +343,9 @@ export default function AdminScreen({ slug }: { slug: string }) {
                 onToggleSound={orders.toggleSound}
                 onChanged={orders.refresh}
               />
+              </>
+            ) : tab === "hours" ? (
+              !settings && <p className="text-muted">Loading your hours…</p>
             ) : tab === "menu" ? (
               <MenuEditor
                 slug={slug}

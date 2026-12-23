@@ -6,6 +6,7 @@ LEARN (basic English):
     the customer's phone: anyone can change the clock on their phone.
 """
 
+from collections.abc import Container
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -17,14 +18,14 @@ def malaysia_now() -> datetime:
 
 
 def is_open(
-    hours: dict[int, tuple[time, time]], closed_days: set[date], now: datetime, stop_before_minutes: int = 0
+    hours: dict[int, tuple[time, time]], closed_days: Container[date], now: datetime, stop_before_minutes: int = 0
 ) -> bool:
     """Is the shop open at this moment? The inputs are explained in closing_time()."""
     return closing_time(hours, closed_days, now, stop_before_minutes) is not None
 
 
 def closing_time(
-    hours: dict[int, tuple[time, time]], closed_days: set[date], now: datetime, stop_before_minutes: int = 0
+    hours: dict[int, tuple[time, time]], closed_days: Container[date], now: datetime, stop_before_minutes: int = 0
 ) -> datetime | None:
     """
     When does the shop close (or stop taking orders)? None = it is closed now.

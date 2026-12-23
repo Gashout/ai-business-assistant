@@ -7,13 +7,13 @@ to /health, run this function and return its result as JSON.
 """
 
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import date, time, timedelta
 from typing import Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from app.answer import answer_question
 from app.chunking import chunk_text
@@ -43,7 +43,10 @@ from app.database import (
     save_document,
     save_order,
     search_chunks,
+    set_closed_days,
+    set_opening_hours,
     update_menu_item,
+    update_order_settings,
     use_trial,
 )
 from app.hours import closing_time, is_open, malaysia_now
@@ -395,9 +398,69 @@ def place_order(slug: str, new: OrderIn, request: Request) -> dict:
 
         # 7. Save.
         order = save_order(
-            business["id"], lines, new.customer_name, phone, new.pickup_at, new.note, new.request_id
+            business["id"], lines, new.customer_name, phone, new.pickup_at, new.note, new.request_id,
+            status="accepted" if shop["order_mode"] == "auto" else "waiting",
         )
     return {"code": order["code"], "status": order["status"], "total_sen": order["total_sen"]}
+
+
+class DayHours(BaseModel):
+    weekday: int = Field(ge=0, le=6)  # Monday = 0
+    opens_at: str = Field(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")  # "08:00"
+    closes_at: str = Field(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+
+
+class ClosedDay(BaseModel):
+    day: date
+    reason: str = Field(default="", max_length=80)
+
+
+class SettingsChanges(BaseModel):
+    """Every field is optional: Pause sends only {"orders_paused": true}."""
+
+    hours: list[DayHours] | None = None  # the whole week. A missing day = closed.
+    closed_days: list[ClosedDay] | None = Field(default=None, max_length=100)
+    last_order_minutes: int | None = Field(default=None, ge=0, le=240)
+    orders_paused: bool | None = None
+    order_mode: Literal["approve", "auto"] | None = None
+
+    @field_validator("hours")
+    @classmethod
+    def each_day_once(cls, hours):
+        if hours and len({day.weekday for day in hours}) != len(hours):
+            raise ValueError("Each day can be in the list only once.")
+        return hours
+
+
+@app.get("/businesses/{slug}/settings")
+def get_settings(business: dict = Depends(require_business_admin)) -> dict:
+    """The owner's order settings, and if the shop takes orders at this moment."""
+    shop = get_hours(business["id"])
+    is_open_now = is_open(shop["hours"], shop["closed_days"], malaysia_now(), shop["last_order_minutes"])
+    return {
+        "hours": [
+            {"weekday": weekday, "opens_at": f"{opens_at:%H:%M}", "closes_at": f"{closes_at:%H:%M}"}
+            for weekday, (opens_at, closes_at) in shop["hours"].items()
+        ],
+        "closed_days": [{"day": day.isoformat(), "reason": reason} for day, reason in shop["closed_days"].items()],
+        "last_order_minutes": shop["last_order_minutes"],
+        "orders_paused": shop["orders_paused"],
+        "order_mode": shop["order_mode"],
+        "taking_orders": is_open_now and not shop["orders_paused"],
+    }
+
+
+@app.patch("/businesses/{slug}/settings")
+def change_settings(changes: SettingsChanges, business: dict = Depends(require_business_admin)) -> dict:
+    if changes.hours is not None:
+        set_opening_hours(
+            business["id"],
+            {day.weekday: (time.fromisoformat(day.opens_at), time.fromisoformat(day.closes_at)) for day in changes.hours},
+        )
+    if changes.closed_days is not None:
+        set_closed_days(business["id"], {closed.day: closed.reason for closed in changes.closed_days})
+    update_order_settings(business["id"], changes.model_dump(exclude_none=True))
+    return get_settings(business)
 
 
 class OrderMove(BaseModel):

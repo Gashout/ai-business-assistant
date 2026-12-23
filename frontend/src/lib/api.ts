@@ -90,7 +90,7 @@ export type UploadResult = {
 
 /** Turn a backend error into a friendly sentence for the owner. */
 async function adminError(response: Response): Promise<Error> {
-  if (response.status === 401) return new Error("Wrong admin key.");
+  if (response.status === 401) return new Error("Wrong owner key.");
   if (response.status === 404) return new Error("This shop doesn't exist.");
   if (response.status === 413) return new Error("This file is too big. The maximum is 10 MB.");
   if (response.status === 402) return new Error("Your free trial uploads are finished. Book a demo to continue.");
@@ -302,3 +302,23 @@ export type OwnerOrder = {
 export const getOrders = (slug: string, key: string) => ownerRequest<OwnerOrder[]>(slug, key, "/orders");
 export const moveOrder = (slug: string, key: string, id: number, status: OrderStatus, reason = "") =>
   ownerRequest<OwnerOrder>(slug, key, `/orders/${id}`, "PATCH", { status, reason });
+
+// ---------------------------------------------------------------------------
+// Order settings (owner): opening hours, closed days, Pause, accept automatically
+// ---------------------------------------------------------------------------
+
+export type DayHours = { weekday: number; opens_at: string; closes_at: string }; // Monday = 0, times like "08:00"
+export type ClosedDay = { day: string; reason: string }; // day like "2026-12-25"
+
+export type ShopSettings = {
+  hours: DayHours[]; // a day that is not in the list = closed
+  closed_days: ClosedDay[];
+  last_order_minutes: number;
+  orders_paused: boolean;
+  order_mode: "approve" | "auto";
+  taking_orders: boolean; // the SERVER decides: open now, and not paused
+};
+
+export const getSettings = (slug: string, key: string) => ownerRequest<ShopSettings>(slug, key, "/settings");
+export const saveSettings = (slug: string, key: string, changes: Partial<Omit<ShopSettings, "taking_orders">>) =>
+  ownerRequest<ShopSettings>(slug, key, "/settings", "PATCH", changes);

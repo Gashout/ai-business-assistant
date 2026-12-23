@@ -65,6 +65,8 @@ def init_db() -> None:
             "contact_email TEXT",
             "last_order_minutes INTEGER NOT NULL DEFAULT 30",  # last order = 30 min before closing
             "orders_paused BOOLEAN NOT NULL DEFAULT FALSE",    # the owner's Pause button
+            # 'approve' = the owner accepts each order, 'auto' = accepted right away
+            "order_mode TEXT NOT NULL DEFAULT 'approve' CHECK (order_mode IN ('approve', 'auto'))",
         ):
             connection.execute(f"ALTER TABLE businesses ADD COLUMN IF NOT EXISTS {column}")
         connection.execute(
@@ -538,6 +540,7 @@ def save_order(
     pickup_at: datetime,
     note: str = "",
     request_id: UUID | None = None,
+    status: str = "waiting",
 ) -> dict:
     """
     Save one order and its items. `lines` must come from price_lines() in app/orders.py,
@@ -551,11 +554,11 @@ def save_order(
         with connection.transaction():
             row = connection.execute(
                 "INSERT INTO orders (business_id, customer_name, customer_phone, pickup_at, note, total_sen, "
-                "code, request_id, expires_at) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now() + make_interval(mins => %s)) "
+                "code, request_id, status, expires_at) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, now() + make_interval(mins => %s)) "
                 "ON CONFLICT (business_id, request_id) DO NOTHING RETURNING id, code, status",
                 (business_id, customer_name, customer_phone, pickup_at, note, total_sen,
-                 new_order_code(), request_id, ORDER_MINUTES),
+                 new_order_code(), request_id, status, ORDER_MINUTES),
             ).fetchone()
             if row is None:
                 return get_order_by_request(business_id, request_id)
@@ -655,33 +658,47 @@ def set_opening_hours(business_id: int, hours: dict[int, tuple[time, time]]) -> 
                 )
 
 
-def set_closed_day(business_id: int, day: date, reason: str = "") -> None:
-    """Add a special closed day. The same day again just updates the reason."""
+def set_closed_days(business_id: int, closed_days: dict[date, str]) -> None:
+    """Replace all special closed days: {day: reason}."""
     with get_connection() as connection:
-        connection.execute(
-            "INSERT INTO closed_days (business_id, day, reason) VALUES (%s, %s, %s) "
-            "ON CONFLICT (business_id, day) DO UPDATE SET reason = EXCLUDED.reason",
-            (business_id, day, reason),
-        )
+        with connection.transaction():
+            connection.execute("DELETE FROM closed_days WHERE business_id = %s", (business_id,))
+            for day, reason in closed_days.items():
+                connection.execute(
+                    "INSERT INTO closed_days (business_id, day, reason) VALUES (%s, %s, %s)",
+                    (business_id, day, reason),
+                )
+
+
+ORDER_SETTINGS = ("last_order_minutes", "orders_paused", "order_mode")  # the only columns the owner may change here
+
+
+def update_order_settings(business_id: int, changes: dict) -> None:
+    changes = {column: value for column, value in changes.items() if column in ORDER_SETTINGS}
+    if not changes:
+        return
+    assignments = ", ".join(f"{column} = %s" for column in changes)  # column names come from our whitelist
+    with get_connection() as connection:
+        connection.execute(f"UPDATE businesses SET {assignments} WHERE id = %s", (*changes.values(), business_id))
 
 
 def get_hours(business_id: int) -> dict:
     """Everything we need to know if this shop takes orders now."""
     with get_connection() as connection:
-        last_order_minutes, orders_paused = connection.execute(
-            "SELECT last_order_minutes, orders_paused FROM businesses WHERE id = %s", (business_id,)
+        order_settings = connection.execute(
+            f"SELECT {', '.join(ORDER_SETTINGS)} FROM businesses WHERE id = %s", (business_id,)
         ).fetchone()
         hours = connection.execute(
-            "SELECT weekday, opens_at, closes_at FROM opening_hours WHERE business_id = %s", (business_id,)
+            "SELECT weekday, opens_at, closes_at FROM opening_hours WHERE business_id = %s ORDER BY weekday",
+            (business_id,),
         ).fetchall()
         closed_days = connection.execute(
-            "SELECT day FROM closed_days WHERE business_id = %s", (business_id,)
+            "SELECT day, reason FROM closed_days WHERE business_id = %s ORDER BY day", (business_id,)
         ).fetchall()
     return {
         "hours": {weekday: (opens_at, closes_at) for weekday, opens_at, closes_at in hours},
-        "closed_days": {day for (day,) in closed_days},
-        "last_order_minutes": last_order_minutes,
-        "orders_paused": orders_paused,
+        "closed_days": dict(closed_days),
+        **dict(zip(ORDER_SETTINGS, order_settings)),
     }
 
 

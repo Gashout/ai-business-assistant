@@ -9,7 +9,7 @@ from datetime import date, datetime, time, timezone
 
 import pytest
 
-from app.database import create_business, get_hours, set_closed_day, set_opening_hours
+from app.database import create_business, get_hours, set_closed_days, set_opening_hours
 from app.hours import MALAYSIA, is_open
 
 THURSDAY = 3  # Monday = 0 ... Sunday = 6
@@ -74,10 +74,11 @@ def test_each_shop_has_its_own_hours(clean_db):
     other = create_business("other-shop", "Other Shop", "hash-b")["id"]
     set_opening_hours(cafe, {THURSDAY: (time(8), time(18))})
     set_opening_hours(cafe, CAFE)  # saving again replaces, it doesn't add
-    set_closed_day(cafe, date(2026, 12, 25), "Christmas")
+    set_closed_days(cafe, {date(2026, 12, 25): "Christmas"})
 
     assert get_hours(cafe) == {
-        "hours": CAFE, "closed_days": {date(2026, 12, 25)}, "last_order_minutes": 30, "orders_paused": False
+        "hours": CAFE, "closed_days": {date(2026, 12, 25): "Christmas"},
+        "last_order_minutes": 30, "orders_paused": False, "order_mode": "approve",
     }
     assert get_hours(other)["hours"] == {}
-    assert get_hours(other)["closed_days"] == set()
+    assert get_hours(other)["closed_days"] == {}
