@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 
 import Orb from "@/components/Orb";
 import { cancelOrder, formatRM, OrderStatus, TrackedOrder, trackOrder } from "@/lib/api";
+import { timeInMalaysia } from "@/lib/format";
 
 const REFRESH_MS = 10_000; // ask the server again every 10 seconds
 
@@ -26,10 +27,6 @@ const MESSAGES: Record<OrderStatus, { title: string; text: string }> = {
   expired: { title: "The shop didn't answer in time", text: "Sorry about that. You don't need to pay anything. You can order again." },
   cancelled: { title: "This order is cancelled", text: "You don't need to pay anything." },
 };
-
-/** "1:00 pm", always in Malaysia time, even if the phone is set to another country. */
-const timeInMalaysia = (iso: string) =>
-  new Date(iso).toLocaleTimeString("en-MY", { timeZone: "Asia/Kuala_Lumpur", hour: "numeric", minute: "2-digit" });
 
 export default function OrderScreen({ code }: { code: string }) {
   // undefined = still loading, null = no order with this code

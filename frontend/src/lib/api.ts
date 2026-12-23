@@ -101,7 +101,7 @@ async function adminError(response: Response): Promise<Error> {
     const body = await response.json().catch(() => null);
     return new Error(body?.detail ?? "The service is busy. Please try again in a moment.");
   }
-  if (response.status === 400 || response.status === 422) {
+  if ([400, 409, 422].includes(response.status)) {
     const body = await response.json().catch(() => null);
     return new Error(typeof body?.detail === "string" ? body.detail : "Please check what you entered.");
   }
@@ -279,3 +279,26 @@ export async function cancelOrder(code: string): Promise<TrackedOrder> {
   if (!response.ok) throw new Error(await detailOf(response, "Could not cancel your order. Please try again."));
   return response.json();
 }
+
+// ---------------------------------------------------------------------------
+// Orders (owner)
+// ---------------------------------------------------------------------------
+
+export type OwnerOrder = {
+  id: number;
+  code: string;
+  status: OrderStatus;
+  status_reason: string;
+  customer_name: string;
+  customer_phone: string;
+  note: string;
+  pickup_at: string;
+  created_at: string;
+  expires_at: string;
+  total_sen: number;
+  items: { name: string; price_sen: number; quantity: number }[];
+};
+
+export const getOrders = (slug: string, key: string) => ownerRequest<OwnerOrder[]>(slug, key, "/orders");
+export const moveOrder = (slug: string, key: string, id: number, status: OrderStatus, reason = "") =>
+  ownerRequest<OwnerOrder>(slug, key, `/orders/${id}`, "PATCH", { status, reason });

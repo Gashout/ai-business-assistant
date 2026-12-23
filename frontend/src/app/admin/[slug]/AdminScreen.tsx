@@ -12,6 +12,8 @@ import {
 
 import MenuEditor from "@/components/MenuEditor";
 import Orb from "@/components/Orb";
+import OrdersPanel from "@/components/OrdersPanel";
+import { useOrders } from "@/components/useOrders";
 import {
   Business,
   DocumentInfo,
@@ -26,6 +28,10 @@ import {
 //  - sessionStorage = forgotten when the tab is closed (safer)  <- we use this
 // Either way, any script running on our page could read it, so we never load
 // scripts we don't trust on the admin page.
+
+type Tab = "orders" | "menu" | "documents";
+
+const TAB_LABELS: Record<Tab, string> = { orders: "🛒 Orders", menu: "🍽️ Menu", documents: "📄 Documents" };
 
 type UploadStatus =
   | { state: "idle" }
@@ -45,7 +51,8 @@ export default function AdminScreen({ slug }: { slug: string }) {
   const [documents, setDocuments] = useState<DocumentInfo[]>([]);
   const [upload, setUpload] = useState<UploadStatus>({ state: "idle" });
   const [dragging, setDragging] = useState(false);
-  const [tab, setTab] = useState<"documents" | "menu">("documents");
+  const [tab, setTab] = useState<Tab>("orders");
+  const orders = useOrders(slug, adminKey);
   // The site's address (https://...) only exists in the browser, not on the server.
   // useSyncExternalStore reads it safely: "" on the server, the real one in the browser.
   const origin = useSyncExternalStore(
@@ -71,7 +78,9 @@ export default function AdminScreen({ slug }: { slug: string }) {
     setChecking(true);
     setKeyError(null);
     try {
-      setDocuments(await listDocuments(slug, key));
+      const found = await listDocuments(slug, key);
+      setDocuments(found);
+      setTab(found.length > 0 ? "orders" : "documents"); // a new shop starts with the setup steps
       setAdminKey(key);
       sessionStorage.setItem(KEY_STORAGE, key);
     } catch (err) {
@@ -182,12 +191,14 @@ export default function AdminScreen({ slug }: { slug: string }) {
               ? "Shop not found"
               : (business?.name ?? "…")}
           </h1>
-          <p className="mt-2 text-[17px] text-muted">
-            Your Pearl only uses what you add here: documents for answers, the menu for orders.
-          </p>
+          {(!adminKey || tab === "documents") && (
+            <p className="mt-2 text-[17px] text-muted">
+              Your Pearl only uses what you add here: documents for answers, the menu for orders.
+            </p>
+          )}
         </div>
 
-        {adminKey && business && (
+        {adminKey && business && (business.plan === "trial" || tab === "documents") && (
           <section aria-label="Getting started" className="flex flex-col gap-4">
             {business.plan === "trial" && (
               <p className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl bg-accent-soft px-5 py-3 text-[15px]">
@@ -204,6 +215,7 @@ export default function AdminScreen({ slug }: { slug: string }) {
                 </Link>
               </p>
             )}
+            {tab === "documents" && (
             <ol className="grid gap-4 md:grid-cols-3">
               <Step
                 number={1}
@@ -233,6 +245,7 @@ export default function AdminScreen({ slug }: { slug: string }) {
                 </span>
               </Step>
             </ol>
+            )}
           </section>
         )}
 
@@ -277,24 +290,40 @@ export default function AdminScreen({ slug }: { slug: string }) {
               aria-label="Dashboard sections"
               className="flex gap-2 border-b border-line"
             >
-              {(["documents", "menu"] as const).map((name) => (
+              {(["orders", "menu", "documents"] as const).map((name) => (
                 <button
                   key={name}
                   type="button"
                   role="tab"
                   aria-selected={tab === name}
                   onClick={() => setTab(name)}
-                  className={`-mb-px min-h-11 border-b-2 px-4 font-semibold capitalize ${
+                  className={`-mb-px min-h-11 border-b-2 px-3 font-semibold sm:px-4 ${
                     tab === name
                       ? "border-accent text-accent"
                       : "border-transparent text-muted hover:text-ink"
                   }`}
                 >
-                  {name === "documents" ? "📄 Documents" : "🍽️ Menu"}
+                  {TAB_LABELS[name]}
+                  {name === "orders" && orders.newCount > 0 && (
+                    <span className="ml-2 rounded-full bg-accent px-2 py-0.5 text-sm text-white">
+                      {orders.newCount}
+                      <span className="sr-only"> new</span>
+                    </span>
+                  )}
                 </button>
               ))}
             </div>
-            {tab === "menu" ? (
+            {tab === "orders" ? (
+              <OrdersPanel
+                slug={slug}
+                adminKey={adminKey}
+                orders={orders.orders}
+                error={orders.error}
+                soundOn={orders.soundOn}
+                onToggleSound={orders.toggleSound}
+                onChanged={orders.refresh}
+              />
+            ) : tab === "menu" ? (
               <MenuEditor
                 slug={slug}
                 adminKey={adminKey}
