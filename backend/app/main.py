@@ -8,6 +8,7 @@ to /health, run this function and return its result as JSON.
 
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from typing import Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
@@ -33,6 +34,8 @@ from app.database import (
     list_demo_requests,
     list_documents,
     list_menu,
+    list_orders,
+    move_order,
     publish_menu,
     replace_draft_menu,
     save_demo_request,
@@ -48,6 +51,7 @@ from app.orders import (
     MAX_LINES,
     MAX_QUANTITY,
     MAX_WAITING_PER_PHONE,
+    OWNER_MOVES,
     OrderError,
     clean_phone,
     order_total,
@@ -392,6 +396,34 @@ def place_order(slug: str, new: OrderIn, request: Request) -> dict:
             business["id"], lines, new.customer_name, phone, new.pickup_at, new.note, new.request_id
         )
     return {"code": order["code"], "status": order["status"], "total_sen": order["total_sen"]}
+
+
+class OrderMove(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    # LEARN: Literal = only these words. "expired" is not here: only our server can expire an order.
+    status: Literal["accepted", "rejected", "preparing", "ready", "done", "cancelled"]
+    reason: str = Field(default="", max_length=200)
+
+
+@app.get("/businesses/{slug}/orders")
+def get_orders(business: dict = Depends(require_business_admin)) -> list[dict]:
+    """Only the OWNER: names and phone numbers are personal data."""
+    return list_orders(business["id"])
+
+
+@app.patch("/businesses/{slug}/orders/{order_id}")
+def change_order(order_id: int, move: OrderMove, business: dict = Depends(require_business_admin)) -> dict:
+    """The owner accepts, rejects, or moves an order to the next step."""
+    if move.status == "cancelled" and not move.reason:
+        raise HTTPException(status_code=422, detail="Please tell the customer why you cancel.")
+    moved = move_order(business["id"], order_id, move.status, OWNER_MOVES[move.status], move.reason)
+    found = list_orders(business["id"], order_id)
+    if not found:
+        raise HTTPException(status_code=404, detail="Order not found.")
+    if not moved:
+        raise HTTPException(status_code=409, detail=f"You can't do this: the order is now {found[0]['status']}.")
+    return found[0]
 
 
 # ---------------------------------------------------------------------------

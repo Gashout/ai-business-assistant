@@ -137,6 +137,7 @@ def init_db() -> None:
             "code TEXT UNIQUE",           # the customer's tracking code
             "request_id UUID",            # made by the browser, once per order (stops double clicks)
             "expires_at TIMESTAMPTZ",     # a waiting order dies after this
+            "status_reason TEXT NOT NULL DEFAULT ''",  # why the owner rejected or cancelled
         ):
             connection.execute(f"ALTER TABLE orders ADD COLUMN IF NOT EXISTS {column}")
         connection.execute(
@@ -566,6 +567,62 @@ def save_order(
                     (order_id, line["menu_item_id"], line["name"], line["price_sen"], line["quantity"]),
                 )
     return {"id": order_id, "code": code, "status": status, "total_sen": total_sen}
+
+
+def expire_old_orders(business_id: int) -> None:
+    """Waiting orders that nobody answered in time become 'expired'. We call it before we read orders."""
+    with get_connection() as connection:
+        connection.execute(
+            "UPDATE orders SET status = 'expired', updated_at = now() "
+            "WHERE business_id = %s AND status = 'waiting' AND expires_at <= now()",
+            (business_id,),
+        )
+
+
+ORDER_COLUMNS = (
+    "id", "code", "status", "status_reason", "customer_name", "customer_phone",
+    "note", "pickup_at", "total_sen", "created_at", "expires_at",
+)
+
+
+def list_orders(business_id: int, order_id: int | None = None) -> list[dict]:
+    """This shop's newest 100 orders with their items (or only one order, if you give its id)."""
+    expire_old_orders(business_id)
+    only_one = "AND id = %s" if order_id is not None else ""
+    values = (business_id, order_id) if order_id is not None else (business_id,)
+    with get_connection() as connection:
+        rows = connection.execute(
+            f"SELECT {', '.join(ORDER_COLUMNS)} FROM orders WHERE business_id = %s {only_one} "
+            "ORDER BY created_at DESC, id DESC LIMIT 100",
+            values,
+        ).fetchall()
+        orders = [{**dict(zip(ORDER_COLUMNS, row)), "items": []} for row in rows]
+        by_id = {order["id"]: order for order in orders}
+        # One query for the items of ALL these orders (not one query per order, which is slow).
+        items = connection.execute(
+            "SELECT order_id, name, price_sen, quantity FROM order_items WHERE order_id = ANY(%s) ORDER BY id",
+            (list(by_id),),
+        ).fetchall()
+    for item_order_id, name, price_sen, quantity in items:
+        by_id[item_order_id]["items"].append({"name": name, "price_sen": price_sen, "quantity": quantity})
+    return orders
+
+
+def move_order(business_id: int, order_id: int, new_status: str, allowed_from: list[str], reason: str = "") -> bool:
+    """
+    Change the status, only if the order is in one of the `allowed_from` statuses. False if not.
+
+    LEARN: the check and the change are ONE command (like use_trial). If Accept and Reject
+    arrive at the same moment, the second one sees the new status, and changes nothing.
+    """
+    with get_connection() as connection:
+        row = connection.execute(
+            "UPDATE orders SET status = %s, status_reason = %s, updated_at = now() "
+            "WHERE id = %s AND business_id = %s AND status = ANY(%s) "
+            "AND (status <> 'waiting' OR expires_at > now()) RETURNING id",
+            (new_status, reason, order_id, business_id, allowed_from),
+        ).fetchone()
+    return row is not None
 
 
 # ---------------------------------------------------------------------------

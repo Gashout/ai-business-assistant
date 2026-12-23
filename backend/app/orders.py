@@ -19,6 +19,16 @@ MAX_WAITING_PER_PHONE = 3
 # No 0/O or 1/I/L/U: people read these codes out loud and type them by hand.
 CODE_LETTERS = "23456789ABCDEFGHJKMNPQRSTVWXYZ"
 
+# The owner's moves: new status -> the statuses it can come from. Any other move is refused.
+OWNER_MOVES = {
+    "accepted": ["waiting"],
+    "rejected": ["waiting"],
+    "preparing": ["accepted"],
+    "ready": ["preparing"],
+    "done": ["ready"],
+    "cancelled": ["accepted", "preparing", "ready"],  # for example, the shop ran out of food
+}
+
 
 class OrderError(Exception):
     """This order is not allowed. The message is safe to show to the customer."""
