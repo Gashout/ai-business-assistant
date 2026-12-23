@@ -11,6 +11,7 @@ Four tables:
     documents:  one row per uploaded PDF  (id, business_id, filename, created_at)
     chunks:     one row per chunk         (id, document_id, chunk_index, content, embedding)
 
+    menu_items: what each shop sells, with prices in SEN (RM 4.50 = 450)
     demo_requests: people who filled the "Book a demo" form (your future customers!)
 
 A chunk belongs to a document, and a document belongs to a business.
@@ -86,6 +87,23 @@ def init_db() -> None:
         connection.execute(
             "ALTER TABLE documents ADD COLUMN IF NOT EXISTS "
             "business_id INTEGER REFERENCES businesses(id) ON DELETE CASCADE"
+        )
+        # The document's full text, so Pearl can read the whole menu at once.
+        connection.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS full_text TEXT")
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS menu_items (
+                id           SERIAL PRIMARY KEY,
+                business_id  INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+                name         TEXT NOT NULL,
+                category     TEXT NOT NULL DEFAULT '',
+                description  TEXT NOT NULL DEFAULT '',
+                price_sen    INTEGER NOT NULL CHECK (price_sen > 0),
+                available    BOOLEAN NOT NULL DEFAULT TRUE,
+                published    BOOLEAN NOT NULL DEFAULT FALSE,
+                created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+            """
         )
         connection.execute(
             f"""
@@ -217,7 +235,9 @@ def list_businesses() -> list[dict]:
 # Documents and chunks (always for ONE business)
 # ---------------------------------------------------------------------------
 
-def save_document(business_id: int, filename: str, chunks: list[str], vectors: list[list[float]]) -> int:
+def save_document(
+    business_id: int, filename: str, chunks: list[str], vectors: list[list[float]], full_text: str | None = None
+) -> int:
     """Save one document and all its chunks + vectors. Returns the new document id."""
     if len(chunks) != len(vectors):
         raise ValueError("Each chunk needs exactly one vector.")
@@ -235,8 +255,8 @@ def save_document(business_id: int, filename: str, chunks: list[str], vectors: l
             )
 
             document_id = connection.execute(
-                "INSERT INTO documents (business_id, filename) VALUES (%s, %s) RETURNING id",
-                (business_id, filename),
+                "INSERT INTO documents (business_id, filename, full_text) VALUES (%s, %s, %s) RETURNING id",
+                (business_id, filename, full_text),
             ).fetchone()[0]
 
             for index, (content, vector) in enumerate(zip(chunks, vectors)):
@@ -295,6 +315,120 @@ def list_documents(business_id: int) -> list[dict]:
     ]
 
 
+def get_documents_text(business_id: int) -> str:
+    """All of this business's documents as one text (for reading the menu)."""
+    with get_connection() as connection:
+        rows = connection.execute(
+            """
+            SELECT d.filename,
+                   COALESCE(d.full_text, string_agg(c.content, E'\n' ORDER BY c.chunk_index)) AS text
+            FROM documents d
+            LEFT JOIN chunks c ON c.document_id = d.id
+            WHERE d.business_id = %s
+            GROUP BY d.id
+            ORDER BY d.id
+            """,
+            (business_id,),
+        ).fetchall()
+    # (Old documents have no full_text, so we glue their chunks back together.)
+    return "\n\n".join(f"--- {filename} ---\n{text or ''}" for filename, text in rows)
+
+
+# ---------------------------------------------------------------------------
+# Menu items (always for ONE business: every query has "business_id = %s")
+# ---------------------------------------------------------------------------
+
+MENU_COLUMNS = "id, name, category, description, price_sen, available, published"
+MENU_EDITABLE = ("name", "category", "description", "price_sen", "available")  # never business_id!
+
+
+def _menu_row(row) -> dict:
+    id_, name, category, description, price_sen, available, published = row
+    return {
+        "id": id_,
+        "name": name,
+        "category": category,
+        "description": description,
+        "price_sen": price_sen,
+        "available": available,
+        "published": published,
+    }
+
+
+def list_menu(business_id: int, public_only: bool = False) -> list[dict]:
+    """The owner sees everything; customers (public_only) see only published + available items."""
+    extra = "AND published AND available" if public_only else ""
+    with get_connection() as connection:
+        rows = connection.execute(
+            f"SELECT {MENU_COLUMNS} FROM menu_items WHERE business_id = %s {extra} ORDER BY category, id",
+            (business_id,),
+        ).fetchall()
+    return [_menu_row(row) for row in rows]
+
+
+def replace_draft_menu(business_id: int, items: list[dict]) -> int:
+    """Pearl's new suggestions replace the OLD drafts. Published items are never touched."""
+    with get_connection() as connection:
+        with connection.transaction():
+            connection.execute("DELETE FROM menu_items WHERE business_id = %s AND NOT published", (business_id,))
+            for item in items:
+                connection.execute(
+                    "INSERT INTO menu_items (business_id, name, category, description, price_sen, published) "
+                    "VALUES (%s, %s, %s, %s, %s, FALSE)",
+                    (business_id, item["name"], item["category"], item["description"], item["price_sen"]),
+                )
+    return len(items)
+
+
+def add_menu_item(business_id: int, name: str, category: str, description: str, price_sen: int, available: bool) -> dict:
+    """The owner adds an item by hand. It's live right away (the owner IS the human check)."""
+    with get_connection() as connection:
+        row = connection.execute(
+            "INSERT INTO menu_items (business_id, name, category, description, price_sen, available, published) "
+            f"VALUES (%s, %s, %s, %s, %s, %s, TRUE) RETURNING {MENU_COLUMNS}",
+            (business_id, name, category, description, price_sen, available),
+        ).fetchone()
+    return _menu_row(row)
+
+
+def update_menu_item(business_id: int, item_id: int, changes: dict) -> dict | None:
+    """
+    Change some fields of ONE item. None if the item doesn't exist IN THIS SHOP.
+    LEARN: "WHERE id = %s AND business_id = %s" stops the bakery owner from editing
+    item 5 of ANOTHER shop just by changing the number in the request. Skipping that
+    check is a famous bug called IDOR (Insecure Direct Object Reference).
+    """
+    changes = {key: value for key, value in changes.items() if key in MENU_EDITABLE}
+    if not changes:
+        rows = [item for item in list_menu(business_id) if item["id"] == item_id]
+        return rows[0] if rows else None
+    assignments = ", ".join(f"{column} = %s" for column in changes)  # column names come from our whitelist
+    with get_connection() as connection:
+        row = connection.execute(
+            f"UPDATE menu_items SET {assignments} WHERE id = %s AND business_id = %s RETURNING {MENU_COLUMNS}",
+            (*changes.values(), item_id, business_id),
+        ).fetchone()
+    return _menu_row(row) if row else None
+
+
+def delete_menu_item(business_id: int, item_id: int) -> bool:
+    with get_connection() as connection:
+        row = connection.execute(
+            "DELETE FROM menu_items WHERE id = %s AND business_id = %s RETURNING id", (item_id, business_id)
+        ).fetchone()
+    return row is not None
+
+
+def publish_menu(business_id: int) -> int:
+    """The owner checked the drafts: make them live. Returns how many were published."""
+    with get_connection() as connection:
+        rows = connection.execute(
+            "UPDATE menu_items SET published = TRUE WHERE business_id = %s AND NOT published RETURNING id",
+            (business_id,),
+        ).fetchall()
+    return len(rows)
+
+
 def count_chunks(business_id: int | None = None) -> int:
     """Chunks of one business, or of everyone if business_id is None."""
     with get_connection() as connection:
@@ -309,4 +443,4 @@ def count_chunks(business_id: int | None = None) -> int:
 def clear_all() -> None:
     """Delete everything. Used by tests and the reset script."""
     with get_connection() as connection:
-        connection.execute("TRUNCATE chunks, documents, businesses, demo_requests RESTART IDENTITY")
+        connection.execute("TRUNCATE chunks, documents, menu_items, businesses, demo_requests RESTART IDENTITY")

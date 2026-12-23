@@ -35,7 +35,7 @@ def fake_ai_and_database(monkeypatch):
     def fake_embed_documents(chunks):
         return [[0.0] * 768 for _ in chunks]
 
-    def fake_save_document(business_id, filename, chunks, vectors):
+    def fake_save_document(business_id, filename, chunks, vectors, full_text=None):
         saved["business_id"] = business_id
         saved["filename"] = filename
         saved["num_chunks"] = len(chunks)

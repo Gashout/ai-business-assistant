@@ -19,17 +19,25 @@ import psycopg
 
 from app.database import (
     activate_business,
+    add_menu_item,
     create_business,
+    delete_menu_item,
     get_business,
+    get_documents_text,
     init_db,
     list_demo_requests,
     list_documents,
+    list_menu,
+    publish_menu,
+    replace_draft_menu,
     save_demo_request,
     save_document,
     search_chunks,
+    update_menu_item,
     use_trial,
 )
-from app.rate_limit import client_ip, demo_limiter, signup_limiter
+from app.menu import MAX_PRICE_SEN, MenuReadError, extract_menu
+from app.rate_limit import client_ip, demo_limiter, menu_read_limiter, signup_limiter
 from app.embeddings import embed_documents, embed_query
 from app.pdf_reader import InvalidPDFError, extract_text_from_pdf
 from app.security import hash_key, new_business_key, require_admin, require_business_admin
@@ -62,7 +70,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.frontend_url],
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["*"],
 )
 
@@ -193,7 +201,7 @@ async def upload_document(file: UploadFile, business: dict = Depends(require_bus
         print(f"[upload] Embedding failed: {type(error).__name__}: {error}")
         raise HTTPException(status_code=503, detail="The AI service is busy. Please try again in a moment.")
 
-    document_id = save_document(business["id"], file.filename, chunks, vectors)
+    document_id = save_document(business["id"], file.filename, chunks, vectors, full_text=text)
 
     return {
         "document_id": document_id,
@@ -208,6 +216,92 @@ async def upload_document(file: UploadFile, business: dict = Depends(require_bus
 def get_documents(business: dict = Depends(require_business_admin)) -> list[dict]:
     """The admin page uses this to show what Pearl knows for this business."""
     return list_documents(business["id"])
+
+
+# ---------------------------------------------------------------------------
+# Menu: Pearl suggests it from the documents (drafts), the owner checks and publishes.
+# ---------------------------------------------------------------------------
+
+class MenuItemIn(BaseModel):
+    """
+    LEARN: the API takes prices in SEN (whole numbers), never decimals.
+    gt=0 and le=MAX_PRICE_SEN: FastAPI refuses RM 0 or RM 1,000,000 by itself.
+    """
+
+    name: str = Field(min_length=1, max_length=80)
+    category: str = Field(default="", max_length=40)
+    description: str = Field(default="", max_length=200)
+    price_sen: int = Field(gt=0, le=MAX_PRICE_SEN)
+    available: bool = True
+
+
+class MenuItemChanges(BaseModel):
+    """Every field is optional: send only what changed (e.g. {"available": false} = sold out)."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    category: str | None = Field(default=None, max_length=40)
+    description: str | None = Field(default=None, max_length=200)
+    price_sen: int | None = Field(default=None, gt=0, le=MAX_PRICE_SEN)
+    available: bool | None = None
+
+
+@app.get("/businesses/{slug}/menu")
+def get_menu(business: dict = Depends(require_business_admin)) -> list[dict]:
+    """The OWNER's view: every item, drafts too."""
+    return list_menu(business["id"])
+
+
+@app.get("/businesses/{slug}/menu/public")
+def get_public_menu(slug: str) -> list[dict]:
+    """The CUSTOMER's view: only published items that are not sold out."""
+    business = get_business(slug)
+    if business is None:
+        raise HTTPException(status_code=404, detail="Business not found.")
+    return [
+        {key: item[key] for key in ("id", "name", "category", "description", "price_sen")}
+        for item in list_menu(business["id"], public_only=True)
+    ]
+
+
+@app.post("/businesses/{slug}/menu/read")
+def read_menu_from_documents(business: dict = Depends(require_business_admin)) -> dict:
+    """Pearl reads the shop's PDFs and suggests menu items. They are saved as DRAFTS."""
+    menu_read_limiter.check(business["slug"])  # each read is a paid AI call
+    text = get_documents_text(business["id"])
+    if not text.strip():
+        raise HTTPException(status_code=422, detail="Upload a PDF with your menu first.")
+    try:
+        items = extract_menu(text)
+    except MenuReadError:
+        raise HTTPException(status_code=503, detail="Pearl couldn't read your menu right now. Please try again in a moment.")
+    found = replace_draft_menu(business["id"], items)
+    return {"drafts": found}
+
+
+@app.post("/businesses/{slug}/menu", status_code=201)
+def add_item(item: MenuItemIn, business: dict = Depends(require_business_admin)) -> dict:
+    return add_menu_item(business["id"], item.name, item.category, item.description, item.price_sen, item.available)
+
+
+@app.patch("/businesses/{slug}/menu/{item_id}")
+def change_item(item_id: int, changes: MenuItemChanges, business: dict = Depends(require_business_admin)) -> dict:
+    # exclude_unset: only the fields the owner actually sent
+    updated = update_menu_item(business["id"], item_id, changes.model_dump(exclude_unset=True, exclude_none=True))
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Menu item not found.")
+    return updated
+
+
+@app.delete("/businesses/{slug}/menu/{item_id}", status_code=204)
+def remove_item(item_id: int, business: dict = Depends(require_business_admin)) -> None:
+    if not delete_menu_item(business["id"], item_id):
+        raise HTTPException(status_code=404, detail="Menu item not found.")
+
+
+@app.post("/businesses/{slug}/menu/publish")
+def publish(business: dict = Depends(require_business_admin)) -> dict:
+    """The owner checked the drafts: make them live for customers."""
+    return {"published": publish_menu(business["id"])}
 
 
 # ---------------------------------------------------------------------------

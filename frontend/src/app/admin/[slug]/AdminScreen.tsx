@@ -1,10 +1,25 @@
 "use client";
 
 import Link from "next/link";
-import { ChangeEvent, DragEvent, FormEvent, useEffect, useState, useSyncExternalStore } from "react";
+import {
+  ChangeEvent,
+  DragEvent,
+  FormEvent,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
+import MenuEditor from "@/components/MenuEditor";
 import Orb from "@/components/Orb";
-import { Business, DocumentInfo, getBusiness, keyStorageName, listDocuments, uploadDocument } from "@/lib/api";
+import {
+  Business,
+  DocumentInfo,
+  getBusiness,
+  keyStorageName,
+  listDocuments,
+  uploadDocument,
+} from "@/lib/api";
 
 // LEARN: where do we keep the admin key in the browser?
 //  - localStorage   = stays forever, even after closing the browser (risky on a shared computer)
@@ -20,7 +35,9 @@ type UploadStatus =
 
 export default function AdminScreen({ slug }: { slug: string }) {
   const KEY_STORAGE = keyStorageName(slug); // one saved key per shop
-  const [business, setBusiness] = useState<Business | null | undefined>(undefined);
+  const [business, setBusiness] = useState<Business | null | undefined>(
+    undefined,
+  );
   const [keyInput, setKeyInput] = useState("");
   const [adminKey, setAdminKey] = useState<string | null>(null);
   const [keyError, setKeyError] = useState<string | null>(null);
@@ -28,9 +45,14 @@ export default function AdminScreen({ slug }: { slug: string }) {
   const [documents, setDocuments] = useState<DocumentInfo[]>([]);
   const [upload, setUpload] = useState<UploadStatus>({ state: "idle" });
   const [dragging, setDragging] = useState(false);
+  const [tab, setTab] = useState<"documents" | "menu">("documents");
   // The site's address (https://...) only exists in the browser, not on the server.
   // useSyncExternalStore reads it safely: "" on the server, the real one in the browser.
-  const origin = useSyncExternalStore(noSubscribe, () => window.location.origin, () => "");
+  const origin = useSyncExternalStore(
+    noSubscribe,
+    () => window.location.origin,
+    () => "",
+  );
   const chatLink = `${origin}/chat/${slug}`;
   const [linkCopied, setLinkCopied] = useState(false);
 
@@ -55,7 +77,9 @@ export default function AdminScreen({ slug }: { slug: string }) {
     } catch (err) {
       sessionStorage.removeItem(KEY_STORAGE);
       setAdminKey(null);
-      setKeyError(err instanceof Error ? err.message : "Could not check the key.");
+      setKeyError(
+        err instanceof Error ? err.message : "Could not check the key.",
+      );
     } finally {
       setChecking(false);
     }
@@ -79,13 +103,21 @@ export default function AdminScreen({ slug }: { slug: string }) {
     // Quick checks in the browser save a trip to the server. The SERVER still
     // checks everything again: never trust the browser for security.
     if (file.type !== "application/pdf") {
-      setUpload({ state: "error", filename: file.name, message: "Only PDF files are accepted." });
+      setUpload({
+        state: "error",
+        filename: file.name,
+        message: "Only PDF files are accepted.",
+      });
       return;
     }
     setUpload({ state: "uploading", filename: file.name });
     try {
       const result = await uploadDocument(slug, adminKey, file);
-      setUpload({ state: "done", filename: result.filename, chunks: result.num_chunks });
+      setUpload({
+        state: "done",
+        filename: result.filename,
+        chunks: result.num_chunks,
+      });
       setDocuments(await listDocuments(slug, adminKey));
     } catch (err) {
       const message = err instanceof Error ? err.message : "Upload failed.";
@@ -120,14 +152,23 @@ export default function AdminScreen({ slug }: { slug: string }) {
         <Link href="/" className="flex items-center gap-2.5">
           <Orb size={30} />
           <span className="font-display text-[22px] font-bold">Pearl</span>
-          <span className="rounded-full bg-ink px-2.5 py-1 text-xs font-semibold text-white">Admin</span>
+          <span className="rounded-full bg-ink px-2.5 py-1 text-xs font-semibold text-white">
+            Admin
+          </span>
         </Link>
         <div className="flex gap-3">
-          <Link href={`/chat/${slug}`} className="rounded-full border border-line bg-white px-5 py-3 text-[15px] font-semibold">
+          <Link
+            href={`/chat/${slug}`}
+            className="rounded-full border border-line bg-white px-5 py-3 text-[15px] font-semibold"
+          >
             Open customer chat
           </Link>
           {adminKey && (
-            <button type="button" onClick={lock} className="rounded-full px-5 py-3 text-[15px] font-semibold text-muted hover:bg-black/5">
+            <button
+              type="button"
+              onClick={lock}
+              className="rounded-full px-5 py-3 text-[15px] font-semibold text-muted hover:bg-black/5"
+            >
               Lock
             </button>
           )}
@@ -137,7 +178,9 @@ export default function AdminScreen({ slug }: { slug: string }) {
       <main className="mx-auto flex max-w-6xl flex-col gap-8 px-6 pb-16 sm:px-8">
         <div>
           <h1 className="font-display text-4xl font-semibold tracking-tight sm:text-5xl">
-            {business === null ? "Shop not found" : `${business?.name ?? "…"} documents`}
+            {business === null
+              ? "Shop not found"
+              : `${business?.name ?? "…"} documents`}
           </h1>
           <p className="mt-2 text-[17px] text-muted">
             Pearl only answers from what you upload here. Keep these up to date.
@@ -150,24 +193,41 @@ export default function AdminScreen({ slug }: { slug: string }) {
               <p className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl bg-accent-soft px-5 py-3 text-[15px]">
                 <strong>Free trial</strong>
                 <span className="text-muted">
-                  {business.messages_left} of 3 free answers left · upload up to 3 times
+                  {business.messages_left} of 3 free answers left · upload up to
+                  3 times
                 </span>
-                <Link href={`/demo?shop=${encodeURIComponent(slug)}`} className="font-semibold text-accent">
+                <Link
+                  href={`/demo?shop=${encodeURIComponent(slug)}`}
+                  className="font-semibold text-accent"
+                >
                   Get unlimited →
                 </Link>
               </p>
             )}
             <ol className="grid gap-4 md:grid-cols-3">
-              <Step number={1} done={hasDocuments} title="Upload your menu or FAQ">
+              <Step
+                number={1}
+                done={hasDocuments}
+                title="Upload your menu or FAQ"
+              >
                 A PDF with hours, prices, delivery, halal and parking.
               </Step>
               <Step number={2} done={false} title="Test your Pearl">
-                <Link href={`/chat/${slug}`} className="font-semibold text-accent">Ask a question →</Link>
+                <Link
+                  href={`/chat/${slug}`}
+                  className="font-semibold text-accent"
+                >
+                  Ask a question →
+                </Link>
               </Step>
               <Step number={3} done={linkCopied} title="Share your chat link">
                 <span className="flex flex-wrap items-center gap-2">
                   <code className="break-all text-xs">{chatLink}</code>
-                  <button type="button" onClick={copyChatLink} className="rounded-full border border-line bg-white px-3 py-1 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={copyChatLink}
+                    className="rounded-full border border-line bg-white px-3 py-1 text-xs font-semibold"
+                  >
                     {linkCopied ? "Copied ✓" : "Copy"}
                   </button>
                 </span>
@@ -177,7 +237,10 @@ export default function AdminScreen({ slug }: { slug: string }) {
         )}
 
         {!adminKey ? (
-          <form onSubmit={handleUnlock} className="flex max-w-xl flex-col gap-3 rounded-3xl border border-line bg-white p-6">
+          <form
+            onSubmit={handleUnlock}
+            className="flex max-w-xl flex-col gap-3 rounded-3xl border border-line bg-white p-6"
+          >
             <label htmlFor="key" className="text-sm font-semibold">
               Admin key
             </label>
@@ -203,69 +266,138 @@ export default function AdminScreen({ slug }: { slug: string }) {
                 {keyError}
               </p>
             )}
-            <p className="text-[13px] text-muted">Only people with this key can change what Pearl knows.</p>
+            <p className="text-[13px] text-muted">
+              Only people with this key can change what Pearl knows.
+            </p>
           </form>
         ) : (
-          <div className="flex flex-wrap items-start gap-6">
-            <section className="flex min-w-0 flex-[999_1_560px] flex-col gap-4">
-              <div
-                onDragOver={(event) => {
-                  event.preventDefault();
-                  setDragging(true);
-                }}
-                onDragLeave={() => setDragging(false)}
-                onDrop={handleDrop}
-                className={`flex flex-col items-center gap-4 rounded-[28px] border-2 border-dashed px-8 py-14 text-center transition-colors ${
-                  dragging ? "border-accent bg-accent-soft" : "border-indigo-300 bg-white"
-                }`}
-              >
-                <Orb size={84} thinking={upload.state === "uploading"} />
-                <h2 className="text-2xl font-semibold">
-                  {upload.state === "uploading" ? `Learning ${upload.filename}…` : "Drop a PDF here"}
-                </h2>
-                <p className="text-[15px] text-muted">FAQ, menu, price list or policies · PDF only · up to 10 MB</p>
-                <label
-                  htmlFor="file"
-                  className="flex min-h-12 cursor-pointer items-center rounded-full bg-accent px-6 font-semibold text-white"
+          <>
+            <div
+              role="tablist"
+              aria-label="Dashboard sections"
+              className="flex gap-2 border-b border-line"
+            >
+              {(["documents", "menu"] as const).map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === name}
+                  onClick={() => setTab(name)}
+                  className={`-mb-px min-h-11 border-b-2 px-4 font-semibold capitalize ${
+                    tab === name
+                      ? "border-accent text-accent"
+                      : "border-transparent text-muted hover:text-ink"
+                  }`}
                 >
-                  Choose a file
-                </label>
-                <input id="file" type="file" accept="application/pdf" onChange={handleFileInput} className="sr-only" />
-              </div>
-
-              <div aria-live="polite">
-                {upload.state === "done" && (
-                  <p className="rounded-2xl bg-green-50 px-4 py-3 text-sm text-green-900">
-                    {upload.filename} is ready: Pearl learned it in {upload.chunks} pieces.
-                  </p>
-                )}
-                {upload.state === "error" && (
-                  <p role="alert" className="rounded-2xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm text-orange-900">
-                    {upload.filename}: {upload.message}
-                  </p>
-                )}
-              </div>
-            </section>
-
-            <aside className="flex min-w-0 flex-[1_1_340px] flex-col gap-3 rounded-3xl border border-line bg-white p-6">
-              <h2 className="text-lg font-semibold">What Pearl knows</h2>
-              {documents.length === 0 && <p className="text-sm text-muted">No documents yet. Upload your first PDF.</p>}
-              {documents.map((doc) => (
-                <div key={doc.id} className="flex gap-3 rounded-2xl bg-ground p-4">
-                  <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#4338CA" strokeWidth="1.8" className="flex-none">
-                    <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
-                    <path d="M14 3v5h5" />
-                  </svg>
-                  <div className="min-w-0">
-                    <p className="break-all text-[15px] font-semibold">{doc.filename}</p>
-                    <p className="text-[13px] font-medium text-green-800">
-                      Ready · {doc.num_chunks} pieces · {new Date(doc.created_at).toLocaleDateString()}
-                    </p>
-                  </div>
-                </div>
+                  {name === "documents" ? "📄 Documents" : "🍽️ Menu"}
+                </button>
               ))}
-            </aside>
-          </div>
+            </div>
+            {tab === "menu" ? (
+              <MenuEditor
+                slug={slug}
+                adminKey={adminKey}
+                hasDocuments={hasDocuments}
+              />
+            ) : (
+              <div className="flex flex-wrap items-start gap-6">
+                <section className="flex min-w-0 flex-[999_1_560px] flex-col gap-4">
+                  <div
+                    onDragOver={(event) => {
+                      event.preventDefault();
+                      setDragging(true);
+                    }}
+                    onDragLeave={() => setDragging(false)}
+                    onDrop={handleDrop}
+                    className={`flex flex-col items-center gap-4 rounded-[28px] border-2 border-dashed px-8 py-14 text-center transition-colors ${
+                      dragging
+                        ? "border-accent bg-accent-soft"
+                        : "border-indigo-300 bg-white"
+                    }`}
+                  >
+                    <Orb size={84} thinking={upload.state === "uploading"} />
+                    <h2 className="text-2xl font-semibold">
+                      {upload.state === "uploading"
+                        ? `Learning ${upload.filename}…`
+                        : "Drop a PDF here"}
+                    </h2>
+                    <p className="text-[15px] text-muted">
+                      FAQ, menu, price list or policies · PDF only · up to 10 MB
+                    </p>
+                    <label
+                      htmlFor="file"
+                      className="flex min-h-12 cursor-pointer items-center rounded-full bg-accent px-6 font-semibold text-white"
+                    >
+                      Choose a file
+                    </label>
+                    <input
+                      id="file"
+                      type="file"
+                      accept="application/pdf"
+                      onChange={handleFileInput}
+                      className="sr-only"
+                    />
+                  </div>
+
+                  <div aria-live="polite">
+                    {upload.state === "done" && (
+                      <p className="rounded-2xl bg-green-50 px-4 py-3 text-sm text-green-900">
+                        {upload.filename} is ready: Pearl learned it in{" "}
+                        {upload.chunks} pieces.
+                      </p>
+                    )}
+                    {upload.state === "error" && (
+                      <p
+                        role="alert"
+                        className="rounded-2xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm text-orange-900"
+                      >
+                        {upload.filename}: {upload.message}
+                      </p>
+                    )}
+                  </div>
+                </section>
+
+                <aside className="flex min-w-0 flex-[1_1_340px] flex-col gap-3 rounded-3xl border border-line bg-white p-6">
+                  <h2 className="text-lg font-semibold">What Pearl knows</h2>
+                  {documents.length === 0 && (
+                    <p className="text-sm text-muted">
+                      No documents yet. Upload your first PDF.
+                    </p>
+                  )}
+                  {documents.map((doc) => (
+                    <div
+                      key={doc.id}
+                      className="flex gap-3 rounded-2xl bg-ground p-4"
+                    >
+                      <svg
+                        aria-hidden="true"
+                        width="24"
+                        height="24"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="#4338CA"
+                        strokeWidth="1.8"
+                        className="flex-none"
+                      >
+                        <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+                        <path d="M14 3v5h5" />
+                      </svg>
+                      <div className="min-w-0">
+                        <p className="break-all text-[15px] font-semibold">
+                          {doc.filename}
+                        </p>
+                        <p className="text-[13px] font-medium text-green-800">
+                          Ready · {doc.num_chunks} pieces ·{" "}
+                          {new Date(doc.created_at).toLocaleDateString()}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </aside>
+              </div>
+            )}
+          </>
         )}
       </main>
     </div>
@@ -274,7 +406,17 @@ export default function AdminScreen({ slug }: { slug: string }) {
 
 const noSubscribe = () => () => {}; // the address never changes while the page is open
 
-function Step({ number, done, title, children }: { number: number; done: boolean; title: string; children: React.ReactNode }) {
+function Step({
+  number,
+  done,
+  title,
+  children,
+}: {
+  number: number;
+  done: boolean;
+  title: string;
+  children: React.ReactNode;
+}) {
   return (
     <li className="flex gap-4 rounded-3xl border border-line bg-white p-5">
       <span

@@ -94,6 +94,7 @@ async function adminError(response: Response): Promise<Error> {
   if (response.status === 404) return new Error("This shop doesn't exist.");
   if (response.status === 413) return new Error("This file is too big. The maximum is 10 MB.");
   if (response.status === 402) return new Error("Your free trial uploads are finished. Book a demo to continue.");
+  if (response.status === 429) return new Error("Too many tries. Please wait a while and try again.");
   if (response.status === 503) {
     // Two different 503s: uploads switched off, or the AI is busy. The backend's
     // "detail" message tells us which one, so we show it to the owner.
@@ -102,7 +103,7 @@ async function adminError(response: Response): Promise<Error> {
   }
   if (response.status === 400 || response.status === 422) {
     const body = await response.json().catch(() => null);
-    return new Error(typeof body?.detail === "string" ? body.detail : "This file can't be used.");
+    return new Error(typeof body?.detail === "string" ? body.detail : "Please check what you entered.");
   }
   return new Error("Something went wrong. Please try again.");
 }
@@ -189,3 +190,57 @@ export function toSlug(name: string): string {
 
 /** Where the owner's key is kept in this browser tab (see the admin page for why sessionStorage). */
 export const keyStorageName = (slug: string) => `pearl-admin-key:${slug}`;
+
+// ---------------------------------------------------------------------------
+// Menu (owner). Prices are in SEN (whole numbers): RM 4.50 = 450.
+// ---------------------------------------------------------------------------
+
+export type MenuItem = {
+  id: number;
+  name: string;
+  category: string;
+  description: string;
+  price_sen: number;
+  available: boolean;
+  published: boolean; // false = a draft Pearl suggested, not live yet
+};
+
+export type MenuItemInput = Pick<MenuItem, "name" | "category" | "description" | "price_sen" | "available">;
+
+/** 450 -> "RM 4.50" */
+export function formatRM(sen: number): string {
+  return `RM ${(sen / 100).toFixed(2)}`;
+}
+
+/** "4.5" or "RM 4.50" -> 450. null if it's not a valid price. */
+export function parseRM(text: string): number | null {
+  const clean = text.trim().toUpperCase().replace("RM", "").replace(/,/g, "").trim();
+  if (!/^\d+(\.\d{1,2})?$/.test(clean)) return null;
+  // LEARN: split into ringgit and sen instead of multiplying a decimal by 100,
+  // because 4.35 * 100 = 434.99999999999994 in JavaScript (the float problem!).
+  const [ringgit, cents = ""] = clean.split(".");
+  const sen = Number(ringgit) * 100 + Number(cents.padEnd(2, "0"));
+  return sen > 0 && sen <= 1_000_000 ? sen : null;
+}
+
+async function ownerRequest<T>(slug: string, adminKey: string, path: string, method = "GET", body?: unknown): Promise<T> {
+  const response = await fetch(`${API_URL}/businesses/${encodeURIComponent(slug)}${path}`, {
+    method,
+    headers: { "X-Admin-Key": adminKey, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!response.ok) throw await adminError(response);
+  return response.status === 204 ? (undefined as T) : response.json();
+}
+
+export const getMenu = (slug: string, key: string) => ownerRequest<MenuItem[]>(slug, key, "/menu");
+export const readMenuFromDocuments = (slug: string, key: string) =>
+  ownerRequest<{ drafts: number }>(slug, key, "/menu/read", "POST");
+export const addMenuItem = (slug: string, key: string, item: MenuItemInput) =>
+  ownerRequest<MenuItem>(slug, key, "/menu", "POST", item);
+export const updateMenuItem = (slug: string, key: string, id: number, changes: Partial<MenuItemInput>) =>
+  ownerRequest<MenuItem>(slug, key, `/menu/${id}`, "PATCH", changes);
+export const deleteMenuItem = (slug: string, key: string, id: number) =>
+  ownerRequest<void>(slug, key, `/menu/${id}`, "DELETE");
+export const publishMenu = (slug: string, key: string) =>
+  ownerRequest<{ published: number }>(slug, key, "/menu/publish", "POST");

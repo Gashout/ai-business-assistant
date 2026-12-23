@@ -156,3 +156,76 @@ def test_demo_requests_are_saved_and_listed(clean_db):
     rows = list_demo_requests()
 
     assert rows[0]["name"] == "Mei Ling" and rows[0]["business_slug"] == "nasi-lemak-corner"
+
+
+# ---------------------------------------------------------------------------
+# Menu (real database)
+# ---------------------------------------------------------------------------
+
+def menu_item(name, price_sen):
+    return {"name": name, "price_sen": price_sen, "category": "", "description": ""}
+
+
+def test_drafts_are_hidden_from_customers_until_published(clean_db):
+    from app.database import create_business, list_menu, publish_menu, replace_draft_menu
+
+    shop = create_business("menu-shop", "Menu Shop", "hash")
+    replace_draft_menu(shop["id"], [menu_item("Egg tart", 320), menu_item("Kopi O", 300)])
+
+    assert len(list_menu(shop["id"])) == 2                    # the owner sees the drafts
+    assert list_menu(shop["id"], public_only=True) == []      # customers don't
+    assert publish_menu(shop["id"]) == 2
+    assert len(list_menu(shop["id"], public_only=True)) == 2
+
+
+def test_new_drafts_replace_old_drafts_but_never_published_items(clean_db):
+    from app.database import add_menu_item, create_business, list_menu, replace_draft_menu
+
+    shop = create_business("menu-shop", "Menu Shop", "hash")
+    add_menu_item(shop["id"], "Teh tarik", "", "", 350, True)   # added by hand = published
+    replace_draft_menu(shop["id"], [menu_item("Old draft", 100)])
+    replace_draft_menu(shop["id"], [menu_item("New draft", 200)])
+
+    assert sorted(item["name"] for item in list_menu(shop["id"])) == ["New draft", "Teh tarik"]
+
+
+def test_sold_out_items_are_hidden_from_customers(clean_db):
+    from app.database import add_menu_item, create_business, list_menu, update_menu_item
+
+    shop = create_business("menu-shop", "Menu Shop", "hash")
+    item = add_menu_item(shop["id"], "Curry puff", "", "", 280, True)
+    update_menu_item(shop["id"], item["id"], {"available": False})
+
+    assert list_menu(shop["id"], public_only=True) == []
+
+
+def test_a_shop_cannot_edit_or_delete_another_shops_item_idor(two_shops):
+    from app.database import add_menu_item, delete_menu_item, list_menu, update_menu_item
+
+    bakery_id, taipei_id = two_shops
+    taipei_item = add_menu_item(taipei_id, "Beef noodles", "", "", 1890, True)
+
+    # The bakery owner tries to change Taipei's item by guessing its id:
+    assert update_menu_item(bakery_id, taipei_item["id"], {"price_sen": 1}) is None
+    assert delete_menu_item(bakery_id, taipei_item["id"]) is False
+    assert list_menu(taipei_id)[0]["price_sen"] == 1890   # untouched
+
+
+def test_update_ignores_columns_that_are_not_editable(clean_db):
+    from app.database import add_menu_item, create_business, update_menu_item
+
+    shop = create_business("menu-shop", "Menu Shop", "hash")
+    item = add_menu_item(shop["id"], "Egg tart", "", "", 320, True)
+    updated = update_menu_item(shop["id"], item["id"], {"business_id": 999, "price_sen": 350})
+
+    assert updated["price_sen"] == 350   # allowed change
+    # business_id was silently ignored (not in the whitelist)
+
+
+def test_documents_text_uses_the_full_text(clean_db):
+    from app.database import create_business, get_documents_text, save_document
+
+    shop = create_business("menu-shop", "Menu Shop", "hash")
+    save_document(shop["id"], "menu.pdf", ["Egg tart RM 3.20"], [[0.1] * 768], full_text="Egg tart .... RM 3.20")
+
+    assert "Egg tart .... RM 3.20" in get_documents_text(shop["id"])
